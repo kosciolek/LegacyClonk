@@ -3,6 +3,8 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import netbench
 import compare
@@ -10,6 +12,14 @@ import suite
 
 
 class SuiteTests(unittest.TestCase):
+    def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
+        client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, input_p95_ms=83, input_draw_p95_ms=86)
+        server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None)
+        peers = {"Host": server, "Client": client, "Client2": client}
+        self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32))
+        self.assertEqual(netbench.failures(peers, {"p99_ms": 31, "input_p95_ms": 90}, server=True),
+                         ["Host p99_ms 32 exceeds 31"])
+
     def test_comparison_fails_fast_on_incompatible_suite(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -37,6 +47,9 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(windowed[windowed.index("--seed") + 1], "19")
         self.assertEqual(sizes, {2, 3, 4})
         self.assertIn("--via-host", suite.arguments("relay", 19, False))
+        server_routes = {"--via-host" in suite.arguments(case, 19, True)
+                         for case in suite.CASES if "--server" in suite.arguments(case, 19, True)}
+        self.assertEqual(server_routes, {False, True})
 
     def test_suite_reports_worst_peer_per_metric(self):
         host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, input_p95_ms=83, input_draw_p95_ms=None)
@@ -44,6 +57,31 @@ class SuiteTests(unittest.TestCase):
         result = suite.worst({"Host": host, "Client": client})
         self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1,
                                       input_p95_ms=83, input_draw_p95_ms=None))
+
+
+class LauncherTests(unittest.TestCase):
+    def test_headless_host_only_uses_the_server_binary(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("netbench.subprocess.Popen") as popen:
+            root = Path(tmp)
+            args = SimpleNamespace(launcher=root / "client" / "run.sh",
+                                   host_launcher=root / "server" / "run.sh",
+                                   server=True, keyboard=True, sweep_keys=True, render=True,
+                                   rate=None, mode=0, no_smoothing=False, smooth_host=False,
+                                   frames=500, warmup=60, scenario="game.c4s")
+            netbench.launch("Host", root, 101, 102, 103, args)
+            host = popen.call_args
+            self.assertEqual(host.args[0][0], str(args.host_launcher))
+            self.assertEqual(host.kwargs["cwd"], args.host_launcher.parent)
+            self.assertIn("/console", host.args[0])
+            self.assertNotIn("LC_NET_TEST_KEYS", host.kwargs["env"])
+            self.assertFalse(any(arg.endswith(".c4p") for arg in host.args[0]))
+            netbench.launch("Client", root, 104, 102, 105, args)
+            client = popen.call_args
+            self.assertEqual(client.args[0][0], str(args.launcher))
+            self.assertEqual(client.kwargs["cwd"], args.launcher.parent)
+            self.assertNotIn("/console", client.args[0])
+            self.assertEqual(client.kwargs["env"]["LC_NET_TEST_KEYS"], "sweep")
+            self.assertTrue(any(arg.endswith(".c4p") for arg in client.args[0]))
 
 
 class LinkTests(unittest.TestCase):
@@ -227,9 +265,25 @@ class ComparisonTests(unittest.TestCase):
             compare.check_settings(baseline, dict(baseline, direct_after=25))
         with self.assertRaisesRegex(ValueError, "tcp_fallback"):
             compare.check_settings(baseline, dict(baseline, tcp_fallback=25))
+        with self.assertRaisesRegex(ValueError, "server"):
+            compare.check_settings(baseline, dict(baseline, server=True))
 
 
 class TraceTests(unittest.TestCase):
+    def test_nonplaying_host_checks_all_states_and_never_queues_input(self):
+        log = ("NET,settings,1,0,28\nNET,tick,0,500,1,1,2,1,1,2,7,9,10,0\n"
+               "NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,0\n")
+        idle = netbench.read_trace(log)
+        playing = netbench.read_trace(log + "NET,input,4,1,0,1\n")
+        netbench.check_peers([idle, playing, playing], 1, 2, server=True)
+        with self.assertRaisesRegex(ValueError, "server"):
+            netbench.check_peers([playing, idle, idle], 1, 2, server=True)
+        with self.assertRaisesRegex(ValueError, "diverged"):
+            changed = netbench.read_trace(log.replace(",7,9,", ",8,9,"))
+            netbench.check_peers([changed, playing, playing], 1, 2, server=True)
+        with self.assertRaisesRegex(ValueError, "3 players"):
+            netbench.check_peers([idle, playing, playing], 1, 2)
+
     def test_tcp_fallback_requires_real_control_packets_in_the_sample(self):
         data = netbench.read_trace("""NET,tick,0,500,40,20,2,1,1,2,7,9,10,1
 NET,tcp,19

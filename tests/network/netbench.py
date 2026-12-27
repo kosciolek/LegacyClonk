@@ -27,7 +27,7 @@ from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK = "::1"
-ROLES = ("Host", "Client", "Client2", "Client3")
+ROLES = ("Host", "Client", "Client2", "Client3", "Client4")
 TIMED_FAULTS = ("recovery", "stale", "burst", "step")
 # One-way delay, uniform +/- jitter (ms), probability of dropping a datagram.
 PROFILES = {
@@ -241,7 +241,10 @@ def check_inputs(trace, first, last):
         raise ValueError("missing or duplicate scheduled local input")
 
 
-def check_peers(traces, first, last):
+def check_peers(traces, first, last, server=False):
+    players = len(traces) - int(server)
+    if server and traces[0].inputs:
+        raise ValueError("the non-playing server queued local player input")
     for role, trace in zip(ROLES, traces):
         if len(traces) != 2 or trace.settings[:2] != (1, 0):
             if any(first <= frame < last for frame, _, _ in trace.input_samples):
@@ -253,8 +256,8 @@ def check_peers(traces, first, last):
             tick = peer.get(frame)
             if tick is None:
                 raise ValueError(f"{ROLES[i]} missing simulation frame {frame}")
-            if tick.players != len(peers) or not tick.active:
-                raise ValueError(f"expected {len(peers)} players with active controls at frame {frame}")
+            if tick.players != players or not tick.active:
+                raise ValueError(f"expected {players} players with active controls at frame {frame}")
             if tick.state() != peers[0][frame].state():
                 raise ValueError(f"{ROLES[i]} state diverged at {frame}: "
                                  f"{tick.state()} vs {peers[0][frame].state()}")
@@ -433,13 +436,19 @@ def has_reference(port, relay_port):
 def launch(role, out, udp_port, ref_port, relay_port, args, tcp_port=0):
     folder = out / role
     folder.mkdir()
-    player = folder / (role + ".c4p")
-    player.mkdir()
     host = role == "Host"
-    color = (0x0000ff, 0xff0000, 0x00aa00, 0xff8800)[ROLES.index(role)]
-    keys = "Control=0\nAutoStopControl=1\nMouse=0\n" if args.keyboard else ""
-    (player / "Player.txt").write_text(f"[Player]\nName={role}\n[Preferences]\nColorDw={color}\n{keys}")
+    playing = not (host and args.server)
+    render = playing and args.render
     config = folder / "test.cfg"
+    launcher = args.host_launcher if host and args.host_launcher else args.launcher
+    cmd = [str(launcher) if launcher else "./run.sh", f"/config:{config}"]
+    if playing:
+        player = folder / (role + ".c4p")
+        player.mkdir()
+        color = (0x0000ff, 0xff0000, 0x00aa00, 0xff8800)[ROLES.index(role) - int(args.server)]
+        keys = "Control=0\nAutoStopControl=1\nMouse=0\n" if args.keyboard else ""
+        (player / "Player.txt").write_text(f"[Player]\nName={role}\n[Preferences]\nColorDw={color}\n{keys}")
+        cmd.append(str(player))
     rate = f"ControlRate={args.rate}" if args.rate else ""
     smooth = "SmoothNetworkMotion=false" if args.no_smoothing or (args.smooth_host and not host) else ""
     config.write_text(f"""[General]
@@ -448,7 +457,7 @@ UserPath="{folder}"
 [Graphics]
 ResolutionX=800
 ResolutionY=600
-Engine={0 if args.render else 3}
+Engine={0 if render else 3}
 DisplayMode=Window
 {smooth}
 [Sound]
@@ -476,13 +485,12 @@ EnableUPnP=false
     stop = args.frames + args.warmup + (40 if host else 32)
     env = dict(os.environ, LC_NET_TEST=f"{relay_port},{stop}",
                SDL_AUDIODRIVER="dummy", NO_PROXY="*", no_proxy="*")
-    if args.keyboard:
+    if playing and args.keyboard:
         env["LC_NET_TEST_KEYS"] = "sweep" if args.sweep_keys else "1"
     else:
         env.pop("LC_NET_TEST_KEYS", None)
-    cmd = [str(args.launcher) if args.launcher else "./run.sh", f"/config:{config}", str(player),
-           "/nosignup", "/noruntimejoin"]
-    if not args.render:
+    cmd.extend(["/nosignup", "/noruntimejoin"])
+    if not render:
         env["SDL_VIDEODRIVER"] = "dummy"
         cmd.append("/console")
     if host:
@@ -493,7 +501,7 @@ EnableUPnP=false
     else:
         cmd.append(f"/join:[{LOOPBACK}]:{ref_port}")
     with (out / (role + ".log")).open("wb") as stream:
-        return subprocess.Popen(cmd, cwd=args.launcher.parent if args.launcher else ROOT,
+        return subprocess.Popen(cmd, cwd=launcher.parent if launcher else ROOT,
                                 env=env, stdout=stream, stderr=subprocess.STDOUT)
 
 
@@ -594,11 +602,12 @@ def check_transport(stats, tcp_fallback):
 
 
 def run(args, out):
-    roles = ROLES[:args.players]
+    roles = ROLES[:args.players + int(args.server)]
+    playing = roles[1:] if args.server else roles
     trigger = fault_control(args.warmup, args.rate or 1)
     links = {(a, b): Link(route_profile(args.profile, a, b), args.seed + i, trigger,
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0))
-             for i, (a, b) in enumerate(itertools.combinations(range(args.players), 2))}
+             for i, (a, b) in enumerate(itertools.combinations(range(len(roles)), 2))}
     received, stale_requests, blocked = play(args, out, roles, links)
     if args.profile == "stale" and not stale_requests:
         raise ValueError("the delayed request did not arrive after the ACK, try more frames")
@@ -615,13 +624,13 @@ def run(args, out):
     traces = {}
     for role in roles:
         log = (out / (role + ".log")).read_text(errors="replace")
-        if args.keyboard and "NET,key," not in log:
+        if args.keyboard and role in playing and "NET,key," not in log:
             raise ValueError(f"{role} did not send SDL key events")
         traces[role] = read_trace(log)
     first, last = args.warmup, args.frames + args.warmup
-    check_peers(list(traces.values()), first, last)
-    for trace in traces.values():
-        check_inputs(trace, first, last)
+    check_peers(list(traces.values()), first, last, args.server)
+    for role in playing:
+        check_inputs(traces[role], first, last)
     if args.profile in ("recovery", "stale") and not traces["Client"].requested_fragments:
         raise ValueError("client did not report the observed repair request")
     if not traces["Host"].states:
@@ -642,13 +651,13 @@ def run(args, out):
     timelines = {role: [] for role in roles}
     stats = {role: summarize(t, first, last, timelines[role]) for role, t in traces.items()}
     check_transport(stats, args.tcp_fallback)
-    if not all(s["inputs"] for s in stats.values()) or len({t.inputs[0][2] for t in traces.values()}) != len(roles):
+    if not all(stats[r]["inputs"] for r in playing) or len({traces[r].inputs[0][2] for r in playing}) != args.players:
         raise ValueError("expected local movement inputs from every player")
-    if args.render and not all(s["present_fps"] for s in stats.values()):
+    if args.render and not all(stats[r]["present_fps"] for r in playing):
         raise ValueError("no rendered frame timings")
     result = dict(profile=args.profile, link=args.link, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
                   frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
-                  sweep_keys=args.sweep_keys,
+                  sweep_keys=args.sweep_keys, server=args.server,
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
                   repeated_data=sum(link.repeated for link in links.values()), packet_types=dict(types),
                   fault_control=trigger if args.profile in TIMED_FAULTS else None,
@@ -660,9 +669,10 @@ def run(args, out):
     return result
 
 
-def failures(peers, limits):
+def failures(peers, limits, server=False):
     return [f"{role} {name} {stats[name]} exceeds {limit}"
             for role, stats in peers.items() for name, limit in limits.items()
+            if not (server and role == "Host" and name.startswith(("input_", "present_")))
             if limit is not None and (stats[name] is None or stats[name] > limit)]
 
 
@@ -673,6 +683,7 @@ def main():
     profile.add_argument("--link", type=float, nargs=3, metavar=("RTT_MS", "JITTER_MS", "LOSS_PCT"),
                          help="custom round trip, uniform one-way jitter (+/- ms) and percent packet loss")
     parser.add_argument("--players", type=int, choices=range(2, 5), default=2)
+    parser.add_argument("--server", action="store_true", help="add a headless host with no local player")
     routing = parser.add_mutually_exclusive_group()
     routing.add_argument("--via-host", action="store_true", help="block direct connections between clients")
     routing.add_argument("--direct-after", type=int, default=0, metavar="SECONDS",
@@ -694,6 +705,7 @@ def main():
                         help="scenario path or 'track' for long runs on flat terrain")
     parser.add_argument("--out", type=Path, help="new directory for both logs and JSON")
     parser.add_argument("--launcher", type=Path, help="game launcher or executable in a prepared game directory")
+    parser.add_argument("--host-launcher", type=Path, help="override the launcher for the host only")
     parser.add_argument("--max-p99-ms", type=float)
     parser.add_argument("--max-input-ms", type=float)
     parser.add_argument("--max-input-draw-ms", type=float, help="P95 from local input to first completed draw")
@@ -703,10 +715,12 @@ def main():
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
-    if args.launcher:
-        args.launcher = args.launcher.resolve()
-        if not args.launcher.is_file():
-            parser.error("could not find the specified game launcher")
+    for key in ("launcher", "host_launcher"):
+        launcher = getattr(args, key)
+        if launcher:
+            if not launcher.is_file():
+                parser.error(f"could not find game launcher {launcher}")
+            setattr(args, key, launcher.resolve())
     if args.link:
         try:
             args.profile, settings = custom_profile(*args.link)
@@ -717,8 +731,10 @@ def main():
         args.profile = "wan"
     if args.sweep_keys:
         args.keyboard = True
-    if (args.via_host or args.direct_after) and args.players < 3:
-        parser.error("host forwarding requires at least two clients (--players 3 or 4)")
+    if (args.via_host or args.direct_after) and not args.server and args.players < 3:
+        parser.error("host forwarding requires at least two clients (use --server or --players 3 or 4)")
+    if args.server and args.smooth_host:
+        parser.error("the non-playing server does not render")
     if min(args.direct_after, args.tcp_fallback) < 0 or ((args.direct_after or args.tcp_fallback) and args.mode != 0):
         parser.error("temporary blocks need positive seconds and decentralized controls")
     if (args.keyboard or args.no_smoothing or args.smooth_host or args.min_present_fps is not None
@@ -744,8 +760,10 @@ def main():
     errors = failures(result["peers"], dict(p99_ms=args.max_p99_ms,
                       input_p95_ms=args.max_input_ms, max_ms=args.max_gap_ms,
                       input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
-                      hitches=args.max_hitches))
+                      hitches=args.max_hitches), server=args.server)
     for role, stats in result["peers"].items():
+        if args.server and role == "Host":
+            continue
         for field, minimum in (("present_fps", args.min_present_fps), ("motion_fps", args.min_motion_fps)):
             if minimum is not None and (stats[field] is None or stats[field] < minimum):
                 errors.append(f"{role} {field} {stats[field]} below {minimum}")

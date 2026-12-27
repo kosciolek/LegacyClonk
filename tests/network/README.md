@@ -11,6 +11,7 @@ LegacyClonk runs the same game on each machine. In the default decentralized mod
 * Type `/chart timing` in the in-game chat to see recent step and draw rates, P99 and maximum step gaps, hitch count, steps that waited on controls, control rate and input lead. This local command reports up to 180 completed intervals, about five seconds. The usual `/chart` still opens the graphs.
 * The connection display's `l` counter reports UDP fragments requested in the last statistics interval, about one second. A retry can count the same fragment twice. A successful backup can hide a drop from the receiver entirely.
 * A client running an older engine still makes its own timing decisions. For the full effect use updated builds throughout the session. The packet format and synchronized game rules are unchanged.
+* A server without a player still participates in control timing. For a two-player game on a separate server, check the control rate on the server. In decentralized mode the players can exchange controls directly. If they cannot reach one another the host forwards the controls, adding an extra network hop.
 
 ## Approaches ranked by expected return on effort
 
@@ -85,6 +86,21 @@ These runs isolate the change to input sampling, before adding a safety check fo
 An input just after the old send time can save a full 28 ms step. The benefit varies with the fraction of a step available after allowing for transit and jitter. At 70 ms RTT the worst player's waits rose from one to seven in 530 steps for a relatively small gain. The 110 ms run also had a larger P99 gap. Check both latency and pacing across several seeds before tuning the margin.
 
 With the slow-frame safeguard, the same 50 ms test returned 69.33 ms P95 to first draw and a 30.46 ms P99 step. Two 720-step repeats at 70 and 110 ms with seeds 7 and 87 had P99 steps between 30.30 and 30.76 ms. In one 70 ms run both processes had a single 43–45 ms step at frame 452 while controls were already 30–32 ms early. For a repeatable case like this, trace main-thread scheduling and buffer swaps before increasing the network lead.
+
+### Two players on a separate server
+
+The host runs the game in console mode with no player and no renderer. Both players run windowed clients. The server supplies controls and simulates every step. These results use Track, 70 ms RTT on each active link, seed 23, SDL key events at varying offsets, 60 warmup frames and 530 measured steps. The baseline uses the original engine with the same test hooks and headless graphics support. The updated measurements precede any special input scheduling for a non-playing server.
+
+Each column reports the worse **playing client**. The first draw can contain an intermediate position. The full draw column waits for the current position. Both exclude display scanout.
+
+| Route | Build and host control rate | Steps/s | P99 gap (ms) | Hitches | P95 key to first draw (ms) | P95 key to full draw (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Direct | Original, 2 | 25.39 | 85.61 | 184 | 197.61 | 197.61 |
+| Direct | Updated, 2 | 35.71 | 30.45 | 0 | 112.67 | 127.86 |
+| Direct | Updated, 1 | 35.71 | 30.39 | 0 | 85.79 | 101.78 |
+| Through server | Original, 2 | 27.43 | 141.42 | 93 | 225.89 | 225.89 |
+| Through server | Updated, 2 | 35.71 | 30.28 | 0 | 169.71 | 184.05 |
+| Through server | Updated, 1 | 35.70 | 30.67 | 0 | 141.57 | 157.21 |
 
 ### Recovering a direct route in group games
 
@@ -172,9 +188,22 @@ python3 -B tests/network/suite.py --sweep-keys --out /tmp/lc-before
 python3 -B tests/network/suite.py --sweep-keys --before /tmp/lc-before --out /tmp/lc-after
 ```
 
-The [suite](suite.py) runs six Track games sequentially. Four use two players with 50 ms RTT, 70 ms RTT, higher jitter and 2% loss. The others cover direct three-player connections and a four-player game forwarded through the host. Each case measures 530 steps after 60 warmup steps. Use the same `--seed` (default 23) and key mode for comparisons.
+The [suite](suite.py) runs eight Track games sequentially. Four use two players with 50 ms RTT, 70 ms RTT, higher jitter and 2% loss. Two more add a non-playing server, with direct player traffic or forwarding. The group cases cover direct three-player connections and a four-player game forwarded through the host. Each case measures 530 steps after 60 warmup steps. Use the same `--seed` (default 23) and key mode for comparisons.
 
 The console and top-level `summary.json` show the worst player for each metric. Start with a failing case's `report.html` or open `comparison/report.html` inside the case to align the two runs by game frame. Each case has an input latency budget. The P99 step budget is 38 ms with at most two hitches per player, or 45 ms and ten hitches under loss. The windowed suite also requires at least 55 draws with movement per second. The command exits unsuccessfully if any case fails, even when it still produced a report. A comparison is for inspection and does not change the budgets.
+
+### Run two clients and a separate server
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --profile wan \
+  --sweep-keys --frames 530 --warmup 60 --seed 23
+python3 -B tests/network/netbench.py --server --via-host --scenario track --profile wan \
+  --sweep-keys --frames 530 --warmup 60 --seed 23
+```
+
+`--players` counts actual players, defaulting to two. With `--server` the driver adds one headless process without a player file. The report calls it Host. It must stay synchronized and meet simulation budgets, and it must never queue a local player's input. Only the playing clients have input and drawing budgets. The relay checks all three links in the first example. In the second it blocks the link between the two players. The simulation mode stays decentralized in both examples. To test central control instead, add `--mode 1`.
+
+Use `--host-launcher /path/to/other/run.sh` to change only the server build. The host and clients need compatible versions and test hooks. The host supplies the control rate. Specify `--rate 2` to check a host that still batches two simulation steps per control.
 
 ### Select a network profile
 

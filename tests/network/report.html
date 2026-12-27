@@ -52,14 +52,15 @@ const [run, traces] = __TRACE_DATA__;
 const el = id => document.getElementById(id);
 const roles = Object.keys(traces), series = Object.values(traces), size = series[0].length;
 const comparing = Boolean(run.comparison);
-const players = comparing ? roles.length / 2 : roles.length;
+const peers = comparing ? roles.length / 2 : roles.length;
+const players = run.server ? peers - 1 : peers;
 const colors = comparing
-    ? ["#c2502c","#935400","#a42d61","#bf7856"].slice(0,players).concat(["#007466","#2555a4","#6042bc","#438893"])
-    : ["#06796e","#cc532a","#7053c7","#96700a"];
+    ? ["#c2502c","#935400","#a42d61","#bf7856","#d33917"].slice(0,peers).concat(["#007466","#2555a4","#6042bc","#438893","#305a47"])
+    : ["#06796e","#cc532a","#7053c7","#96700a","#2555a4"];
 const mode = ["Decentralized", "Central", "Async"][run.mode];
 const frameMs = run.frame_ms, hitch = frameMs * 1.5;
 const profile = run.link ? run.link[0] + " ms RTT" : run.profile.toUpperCase();
-el("title").textContent = profile + " · " + players + " players" + (comparing ? " · Before and after" : "");
+el("title").textContent = profile + " · " + players + " players" + (run.server ? " + server" : "") + (comparing ? " · Before and after" : "");
 el("seed").textContent = "Seed " + run.seed;
 el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", size + " frames",
     run.link ? "±" + run.link[1] + " ms one-way jitter, " + run.link[2] + "% loss" : "",

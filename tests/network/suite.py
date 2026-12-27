@@ -14,6 +14,8 @@ import compare
 CASES = {
     "near": ("--link 50 6 0", 70, 84),
     "wan": ("--profile wan", 72, 98),
+    "server": ("--server --profile wan", 76, 100),
+    "server-relay": ("--server --profile wan --via-host", 135, 165),
     "jitter": ("--profile jitter", 125, 150),
     "loss": ("--profile loss", 125, 150),
     "direct": ("--profile wan --players 3", 76, 100),
@@ -31,10 +33,11 @@ def arguments(name, seed, sweep_keys):
     return [*args, "--max-input-ms", str(queued)]
 
 
-def worst(peers):
+def worst(peers, server=False):
     result = {}
     for key in ("fps", "p99_ms", "max_ms", "hitches", "input_p95_ms", "input_draw_p95_ms"):
-        values = [p[key] for p in peers.values()]
+        values = [p[key] for role, p in peers.items()
+                  if not (server and role == "Host" and key.startswith("input_"))]
         result[key] = None if None in values else (min if key == "fps" else max)(values)
     return result
 
@@ -85,12 +88,13 @@ def main():
         process = subprocess.run(command, stdout=subprocess.DEVNULL)
         result = results[name] = {"passed": process.returncode == 0}
         try:
-            result.update(worst(json.loads((folder / "summary.json").read_text())["peers"]))
+            report = json.loads((folder / "summary.json").read_text())
+            result.update(worst(report["peers"], report["server"]))
             if args.before:
                 comparison = folder / "comparison"
                 comparison.mkdir()
                 compare.compare(args.before / name, folder, comparison)
-            print(f"{name:7s}  {'PASS' if result['passed'] else 'FAIL'}  "
+            print(f"{name:12s}  {'PASS' if result['passed'] else 'FAIL'}  "
                   f"P99 step {result['p99_ms']} ms  max {result['max_ms']} ms  "
                   f"hitches {result['hitches']}  P95 input {result['input_p95_ms']} ms"
                   + (f"  P95 first draw {result['input_draw_p95_ms']} ms" if args.sweep_keys else ""),

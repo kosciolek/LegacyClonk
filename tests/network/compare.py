@@ -17,7 +17,7 @@ def check_settings(before, after):
             raise ValueError(f"{field} differs: {before[field]} vs {after[field]}")
     if before.get("sweep_keys", False) != after.get("sweep_keys", False):
         raise ValueError("sweep_keys differs between runs")
-    for field in ("direct_after", "tcp_fallback"):
+    for field in ("direct_after", "tcp_fallback", "server"):
         if before.get(field, 0) != after.get(field, 0):
             raise ValueError(f"{field} differs between runs")
     if before["peers"].keys() != after["peers"].keys():
@@ -36,7 +36,7 @@ def compare(before, after, out):
     for folder, run, label in zip((before, after), runs, ("Before", "After")):
         traces = [netbench.read_trace((folder / (role + ".log")).read_text(errors="replace"))
                   for role in roles]
-        netbench.check_peers(traces, first, last)
+        netbench.check_peers(traces, first, last, run.get("server", False))
         for role, trace in zip(roles, traces):
             name = f"{label} {role}"
             timelines[name] = []

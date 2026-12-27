@@ -95,12 +95,13 @@ namespace C4NetworkTest
 		// Sample both control and non-control frames.
 		const int frame = Game.FrameCounter;
 		if (frame == lastInputFrame || frame % 11 != 0 || !Game.Control.isNetwork()) return;
+		// A non-playing server still participates in control scheduling.
+		if (lastInputFrame < 0)
+			std::printf("NET,settings,%d,%d,%u\n", Game.Control.ControlRate,
+				Game.Control.Network.GetCtrlMode(), Application.iGameTickDelay);
+		lastInputFrame = frame;
 		if (const auto player = Game.Players.GetLocalByIndex(0))
 		{
-			if (lastInputFrame < 0)
-				std::printf("NET,settings,%d,%d,%u\n", Game.Control.ControlRate,
-					Game.Control.Network.GetCtrlMode(), Application.iGameTickDelay);
-			lastInputFrame = frame;
 			const int index = (frame / 11) % 4;
 #ifdef USE_SDL_MAINLOOP
 			if (const auto keys = std::getenv("LC_NET_TEST_KEYS"))
