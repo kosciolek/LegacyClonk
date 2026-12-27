@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 
 // A decentralized tick waits for every active peer. Include only real
 // connections. A tunneled control is forwarded via the host.
@@ -38,6 +39,46 @@ public:
 	int PreSend() const { return preSend; }
 	int AverageUs() const { return std::max(0, averageUs); }
 
+	// Only spend slack from a stable, known path. Leave room for
+	// jitter and timer overhead. Never schedule a send later than
+	// the middle of the step.
+	int InputDelayMs(int frameMs) const
+	{
+		if (cleanMs < 500 || lastInterval != frameMs) return 0;
+		// With uniform one-way jitter of +/- J, the expected absolute
+		// spacing error of consecutive controls is 2J/3.
+		const int reserveMs = DispatchMs + (AverageUs() + 3 * jitterUs / 2 + 999) / 1000;
+		const int available = preSend * frameMs - reserveMs;
+		return available >= 4 ? std::min(frameMs / 2, available) : 0;
+	}
+
+	bool ArmInput(std::uint32_t start, std::uint32_t now, int frameMs)
+	{
+		const auto delay = static_cast<std::uint32_t>(InputDelayMs(frameMs));
+		if (now - start >= delay) return false;
+		inputDeadline = start + delay;
+		return true;
+	}
+
+	int InputWait(std::uint32_t now) const
+	{
+		return inputDeadline ? std::max(0, static_cast<std::int32_t>(*inputDeadline - now)) : -1;
+	}
+
+	bool ConsumeInput(std::uint32_t now)
+	{
+		if (InputWait(now) != 0) return false;
+		if (now - *inputDeadline > DispatchMs) cleanMs = 0;
+		inputDeadline.reset();
+		return true;
+	}
+
+	void CancelInput()
+	{
+		if (inputDeadline) cleanMs = 0;
+		inputDeadline.reset();
+	}
+
 	bool Overflow(int readyAhead, int controlRate) const
 	{
 		return readyAhead >= OverflowLimit && readyAhead > preSend / controlRate;
@@ -46,6 +87,7 @@ public:
 	void Update(int transitMs, std::uint32_t readyAt, bool late, int frameMs, int controlRate, int targetFPS = 0)
 	{
 		const int intervalMs = frameMs * controlRate;
+		const int previousLead = preSend;
 		// Prime immediately, then smooth over roughly two seconds of game
 		// time. A missing ping (-1) and a valid zero-ms LAN reply differ.
 		if (transitMs >= 0)
@@ -125,10 +167,18 @@ public:
 		}
 		else
 			stableMs = 0;
+
+		if (late || transitMs < 0 || controlRate != 1 || previousLead != preSend)
+			cleanMs = 0;
+		else
+			cleanMs = std::min(cleanMs + intervalMs, 500);
 	}
 
 private:
+	static constexpr int DispatchMs = 5;
+	std::optional<std::uint32_t> inputDeadline;
 	int preSend{1}, averageUs{-1}, jitterUs{0};
+	int cleanMs{0};
 	int lastInterval{0}, missScore{0}, stableMs{0}, stallMemoryMs{0};
 	std::uint32_t lastReady{0};
 };

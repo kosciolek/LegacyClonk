@@ -20,6 +20,7 @@
 #include <C4GameControlNetwork.h>
 #include <C4GameControl.h>
 #include <C4Game.h>
+#include <C4Gui.h>
 #include <C4Log.h>
 #include <C4Network2Stats.h>
 #include <C4NetworkTest.h>
@@ -81,6 +82,9 @@ void C4GameControlNetwork::Clear() // by main thread
 
 void C4GameControlNetwork::Execute() // by main thread
 {
+	// If a slow draw or a nested loop ran past the deadline, the normal
+	// input loop below sends any outstanding control before the new one.
+	timing.CancelInput();
 	// Control ticks only
 	if (Game.FrameCounter % Game.Control.ControlRate)
 		return;
@@ -176,6 +180,48 @@ bool C4GameControlNetwork::CtrlNeeded(int32_t iFrame) const // by main thread
 	if (iTargetTick >= 0 && iControlSent >= iTargetTick) return false;
 	// control sent for this ctrl tick?
 	return iSendFor > iControlSent;
+}
+
+bool C4GameControlNetwork::CanSamplePlayerInput() const
+{
+	if (!fRunning || eMode != CNM_Decentral || iTargetTick >= 0 || pParent->ControlRate != 1 ||
+		iTargetFPS != DefaultTargetFPS || Game.FullSpeed || Game.HaltCount || Game.FrameSkip != 1 || C4GUI::IsActive())
+		return false;
+	if (Game.Clients.getClientCnt() != 2 || Game.Players.GetCount() != 2 ||
+		!Game.Players.GetLocalByIndex(0) || Game.Players.GetLocalByIndex(1))
+		return false;
+	auto peer = pNetwork->Clients.GetNextClient(nullptr);
+	if (peer && peer->isLocal()) peer = peer->getNext();
+	return peer && peer->isActivated() && peer->getMsgConn() && peer->getMsgConn()->getProtocol() == P_UDP;
+}
+
+bool C4GameControlNetwork::DeferEmptyInput()
+{
+	// Only the last, empty, future packet can wait. Never hold up the
+	// current tick, a pending command or a catch-up send.
+	if (iWaitStart == -1 || iControlReady < currentTick ||
+		iControlSent + 1 != currentTick + timing.PreSend() || !CanSamplePlayerInput())
+		return false;
+	return timing.ArmInput(iWaitStart, timeGetTime(), Application.iGameTickDelay);
+}
+
+void C4GameControlNetwork::FlushInput()
+{
+	if (!timing.ConsumeInput(timeGetTime())) return;
+	// Simulation and synchronization packets added while executing the
+	// last tick must stay in the regular queue. Never reorder a mixed batch.
+	auto &input = pParent->Input;
+	bool capture = input.firstPkt() && CanSamplePlayerInput();
+	for (auto pkt = input.firstPkt(); capture && pkt; pkt = input.nextPkt(pkt))
+		capture = pkt->getPktType() == CID_PlrControl;
+	if (C4NetworkTest::RelayPort) C4NetworkTest::OnInputSample(capture);
+	if (capture)
+	{
+		DoInput(input);
+		input.Clear();
+	}
+	else
+		DoInput(C4Control{});
 }
 
 void C4GameControlNetwork::DoInput(const C4Control &Input) // by main thread
@@ -359,6 +405,7 @@ void C4GameControlNetwork::SetRunning(bool fnRunning, int32_t inTargetTick) // b
 	if (Game.pNetworkStatistics) Game.pNetworkStatistics->frames = {};
 	CStdLock CtrlLock(&CtrlCSec);
 	waitingForTick = -1;
+	timing.CancelInput();
 	iWaitStart = -1;
 	fRunning = false;
 	// set
@@ -380,6 +427,7 @@ void C4GameControlNetwork::SetActivated(bool fnActivated) // by main thread
 	CStdLock CtrlLock(&CtrlCSec);
 	// no change? ignore
 	if (fActivated == fnActivated) return;
+	timing.CancelInput();
 	// set
 	fActivated = fnActivated;
 	// Activated? Start to send control at next tick
@@ -393,6 +441,7 @@ void C4GameControlNetwork::SetCtrlMode(C4GameControlNetworkMode enMode) // by ma
 	CStdLock CtrlLock(&CtrlCSec);
 	// no change?
 	if (eMode == enMode) return;
+	timing.CancelInput();
 	// set mode
 	eMode = enMode;
 	// changed to decentral? rebroadcast all own control

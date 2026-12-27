@@ -381,6 +381,7 @@ protected:
 	void NewWindow(CStdWindow *window);
 	void HandleXMessage();
 #elif defined(USE_SDL_MAINLOOP)
+	void PollSDLEvents();
 	void HandleSDLEvent(SDL_Event &event);
 #endif
 #endif

@@ -345,12 +345,7 @@ C4AppHandleResult CStdApp::HandleMessage(const unsigned int timeout, const bool 
 		HandleXMessage();
 	}
 #elif defined(USE_SDL_MAINLOOP)
-	const auto pollEvents = [this]
-	{
-		SDL_Event event;
-		while (SDL_PollEvent(&event)) HandleSDLEvent(event);
-	};
-	pollEvents();
+	PollSDLEvents();
 #endif
 
 	const auto executeTimer = [&]
@@ -358,7 +353,7 @@ C4AppHandleResult CStdApp::HandleMessage(const unsigned int timeout, const bool 
 #ifdef USE_SDL_MAINLOOP
 		// SDL input does not wake the socket poll. Include keys that arrived
 		// during the wait in this tick's controls before they are sent.
-		if (tv.tv_usec >= 1000) pollEvents();
+		if (tv.tv_usec >= 1000) PollSDLEvents();
 #endif
 		if (!fQuitMsgReceived) Execute();
 	};
@@ -809,6 +804,12 @@ void CStdApp::NewWindow(CStdWindow *const window)
 #elif defined(USE_SDL_MAINLOOP)
 static void UpdateKeyMaskFromModifiers(const std::uint16_t modifiers)
 {
+}
+
+void CStdApp::PollSDLEvents()
+{
+	SDL_Event event;
+	while (SDL_PollEvent(&event)) HandleSDLEvent(event);
 }
 
 void CStdApp::HandleSDLEvent(SDL_Event &event)

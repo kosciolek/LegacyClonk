@@ -130,6 +130,9 @@ public:
 	int32_t ClientNextControl(int32_t iClientID); // by main thread
 
 	bool CtrlNeeded(int32_t iTick) const; // by main thread
+	bool DeferEmptyInput();
+	int InputWait(std::uint32_t now) const { return timing.InputWait(now); }
+	void FlushInput();
 	void DoInput(const C4Control &Input); // by main thread
 	void DoInput(C4PacketType eCtrlType, C4ControlPacket *pPkt, enum C4ControlDeliveryType eType); // by main thread
 
@@ -155,6 +158,8 @@ public:
 	void OnResComplete(C4Network2Res *pRes);
 
 protected:
+	bool CanSamplePlayerInput() const;
+
 	// clients
 	void AddClient(int32_t iClientID, const char *szName); // by main thread
 	void ClearClients(); // by main thread

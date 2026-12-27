@@ -250,6 +250,7 @@ bool C4GameControl::Prepare()
 		// needs input?
 		while (Network.CtrlNeeded(Game.FrameCounter))
 		{
+			if (!Input.firstPkt() && Network.DeferEmptyInput()) break;
 			Network.DoInput(Input);
 			Input.Clear();
 		}

@@ -152,6 +152,57 @@ int main()
 	assert(!t.Overflow(3, 2));
 	assert(t.Overflow(5, 2));
 
+	// Use a part of an otherwise empty control's travel budget to
+	// collect newer keys. Don't spend it before a stable run or when
+	// jitter, missing samples or a missed deadline make it unsafe.
+	t = {};
+	now = 0;
+	assert(t.InputDelayMs(28) == 0);
+	for (int i = 0; i < 80; ++i) t.Update(-1, now += 28, false, 28, 1);
+	assert(t.InputDelayMs(28) == 0);
+	t.Update(28, now += 28, false, 28, 1);
+	assert(t.InputDelayMs(28) == 0);
+	for (int i = 0; i < 60; ++i) t.Update(28, now += 28, false, 28, 1);
+	assert(t.PreSend() == 2);
+	assert(t.InputDelayMs(28) == 14);
+	t.Update(28, now += 36, true, 28, 1);
+	assert(t.InputDelayMs(28) == 0);
+	for (int i = 0; i < 60; ++i) t.Update(28, now += (i % 2 ? 43 : 13), false, 28, 1);
+	assert(t.InputDelayMs(28) == 0);
+	for (int i = 0; i < 60; ++i) t.Update(28, now += 28, false, 28, 1);
+	assert(t.InputDelayMs(28) == 14);
+	t.Update(-1, now += 28, false, 28, 1);
+	assert(t.InputDelayMs(28) == 0);
+	for (int i = 0; i < 60; ++i) t.Update(28, now += 56, false, 28, 2);
+	assert(t.InputDelayMs(28) == 0);
+	t = {};
+	for (int i = 0; i < 100; ++i) t.Update(36, now += (i % 2 ? 34 : 22), false, 28, 1);
+	assert(t.InputDelayMs(28) >= 5 && t.InputDelayMs(28) <= 7);
+	assert(t.InputDelayMs(16) == 0);
+
+	// Input and presentation share the message loop. An early timer
+	// cannot consume an input twice, even across timer rollover.
+	const auto start = std::numeric_limits<std::uint32_t>::max() - 3;
+	const auto delay = t.InputDelayMs(28);
+	assert(t.InputWait(start) == -1);
+	assert(!t.ArmInput(start, start + delay, 28));
+	assert(t.ArmInput(start, start + 1, 28));
+	assert(t.InputWait(start + 2) == delay - 2);
+	assert(!t.ConsumeInput(start + 2));
+	assert(t.InputWait(start + delay) == 0);
+	assert(t.ConsumeInput(start + delay));
+	assert(!t.ConsumeInput(start + delay));
+	// A slow draw or a nested loop should suppress further deferral
+	// until the local machine has had time to recover.
+	assert(t.ArmInput(100, 100, 28));
+	assert(t.ConsumeInput(122));
+	assert(!t.ArmInput(128, 128, 28));
+	for (int i = 0; i < 30; ++i) t.Update(36, now += 28, false, 28, 1);
+	assert(t.ArmInput(1000, 1000, 28));
+	t.CancelInput();
+	assert(!t.ConsumeInput(1028));
+	assert(!t.ArmInput(1028, 1028, 28));
+
 	// Each new send postpones the idle probe. Only the first send has
 	// to wake a sleeping scheduler. Even a wrapped deadline remains armed.
 	C4DatagramTimer probe;

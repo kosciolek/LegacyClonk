@@ -128,6 +128,12 @@ namespace C4NetworkTest
 		std::printf("NET,deadline,%d,%d,%u,%d\n", Game.FrameCounter, offset, resume, transit);
 	}
 
+	void OnInputSample(bool captured)
+	{
+		// The simulation has advanced once since the start of this tick.
+		std::printf("NET,sample,%d,%lld,%d\n", Game.FrameCounter - 1, Now() - tickStart, captured);
+	}
+
 	void OnControl(int player, int command)
 	{
 		std::printf("NET,exec,%lld,%d,%d,%d\n", Now(), Game.FrameCounter, player, command);

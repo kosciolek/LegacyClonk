@@ -161,12 +161,13 @@ class Trace:
     presents: list = dataclasses.field(default_factory=list)
     states: dict = dataclasses.field(default_factory=dict)
     requested_fragments: int = 0
+    input_samples: list = dataclasses.field(default_factory=list)
 
 
 def read_trace(text):
     trace = Trace([], [], [])
     lengths = dict(tick=len(Tick._fields), input=4, key=4, exec=4, settings=3, deadline=4, present=4,
-                   state=6, repair=1)
+                   state=6, repair=1, sample=3)
     for line in text.splitlines():
         if "FATAL ERROR" in line or "Synchronization loss" in line:
             raise ValueError(line)
@@ -193,6 +194,8 @@ def read_trace(text):
             trace.states[values[0]] = values[1:]
         elif event == "repair":
             trace.requested_fragments += values[0]
+        elif event == "sample":
+            trace.input_samples.append(values)
     return trace
 
 
@@ -204,6 +207,10 @@ def check_inputs(trace, first, last):
 
 
 def check_peers(traces, first, last):
+    for role, trace in zip(ROLES, traces):
+        if len(traces) != 2 or trace.settings[:2] != (1, 0):
+            if any(first <= frame < last for frame, _, _ in trace.input_samples):
+                raise ValueError(f"{role} used the two-player input deadline outside its intended mode")
     peers = [{t.frame: t for t in trace.ticks} for trace in traces]
     has_states = any(trace.states for trace in traces)
     for frame in range(first, last + 1):
@@ -252,6 +259,7 @@ class Sample:
     interpolated_objects: int = 0
     input_draw_ms: Optional[float] = None
     input_full_draw_ms: Optional[float] = None
+    sample_ms: Optional[float] = None
 
 
 def summarize(trace, first, last, timeline=None):
@@ -291,6 +299,11 @@ def summarize(trace, first, last, timeline=None):
             samples[frame].ready_ms = offset
             samples[frame].resume_ms = resume if offset > 0 else None
             samples[frame].transit_ms = transit if transit >= 0 else None
+    deferred_inputs = 0
+    for frame, delay, captured in trace.input_samples:
+        if first <= frame < last:
+            samples[frame].sample_ms = delay / 1000
+            deferred_inputs += captured
     # Match the local player's commands in order. Other players' inputs
     # appear in the execution log as well.
     # Include draws beyond the measurement cutoff so late inputs can drain.
@@ -329,6 +342,8 @@ def summarize(trace, first, last, timeline=None):
         p99_ms=percentile(intervals, .99), max_ms=round(max(intervals), 2),
         hitches=sum(d > threshold for d in intervals), waits=len(waits),
         wait_retries=sum(waits.values()), inputs=len(delays),
+        deferred_sends=sum(s.sample_ms is not None for s in samples.values()),
+        deferred_inputs=deferred_inputs,
         requested_fragments=trace.requested_fragments,
         late_controls=len(late), resume_p95_ms=percentile(late, .95),
         input_p50_ms=percentile(delays, .50), input_p95_ms=percentile(delays, .95),

@@ -413,11 +413,22 @@ void C4Application::Run()
 	{
 		// Network events and the regular simulation timer take priority.
 		// Only the outer message loop can issue an extra draw.
-		const auto result = HandleMessage(presentation.Wait(timeGetTime()), true);
+		auto &network = Game.Control.Network;
+		const auto now = timeGetTime();
+		const auto timeout = std::min<unsigned>(network.InputWait(now), presentation.Wait(now));
+		const auto result = HandleMessage(timeout, true);
 		if (result == HR_Failure) return;
+		if (network.InputWait(timeGetTime()) == 0)
+		{
+#ifdef USE_SDL_MAINLOOP
+			// A key that arrived during poll belongs in the pending packet.
+			PollSDLEvents();
+#endif
+			network.FlushInput();
+		}
 		if (result != HR_Timeout) continue;
 		const auto start = timeGetTime();
-		if (presentation.Consume(start) && AppState == C4AS_Game && Game.IsRunning &&
+		if (presentation.Wait(start) == 0 && presentation.Consume(start) && AppState == C4AS_Game && Game.IsRunning &&
 			Game.Control.isNetwork() && Game.Control.Network.IsRunning() && !Game.GameGo && !C4GUI::IsActive())
 		{
 			Game.GraphicsSystem.Execute(C4RenderPhase::Final);

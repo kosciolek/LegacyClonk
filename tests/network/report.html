@@ -14,7 +14,7 @@ section{margin:18px 0;background:white;box-shadow:0 1px 3px #0727220d;border:1px
 .scroll{overflow:auto} table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:14px}
 th:first-child,td:first-child{position:sticky;left:0;background:white}
 th,td{padding:9px 14px;border-bottom:1px solid #edf1ed}
-#detail td,#detail th{padding:8px 10px}
+#detail td,#detail th{padding:8px 7px}
 #drawing:not(:empty){border-top:2px solid #e1ebe6}
 th{font-size:12px;font-weight:550;color:#506461}
 th:first-child,td:first-child{text-align:left;font-weight:650} tr:last-child td{border-bottom:0}
@@ -77,8 +77,11 @@ function table(id, headings, rows) {
     el(id).innerHTML = row("th", ["Peer", ...headings]) + rows.map((r,i) =>
         row("td", ["<span style='color:" + colors[i] + "'>● &nbsp;" + roles[i] + "</span>", ...r])).join("");
 }
-table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches","Waits","P95 input (ms)"],
-    Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.waits,s.input_p95_ms]));
+const sampling = Object.values(run.peers).some(s => s.deferred_sends);
+table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches","Waits","P95 input (ms)",
+    ...(sampling ? ["Deferred sends","With input"] : [])],
+    Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.waits,s.input_p95_ms,
+        ...(sampling ? [s.deferred_sends,s.deferred_inputs] : [])]));
 const motion = Object.values(run.peers).some(s => s.motion_fps != null);
 if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (ms)","P95 full draw (ms)",
     ...(motion ? ["Moving draws/s","P95 travel (px)"] : [])],
@@ -90,6 +93,7 @@ const hitches = gaps.flatMap((v,i) => v > hitch ? [i] : []);
 const plots = [
     ["gap_ms","Simulation gap","Hitches exceed " + hitch + " ms",hitch],
     ["input_ms","Local input delay","Time to execute each press and release (ms)"],
+    ["sample_ms","Extra input time","Elapsed time from tick start until a deferred packet was sent (ms)"],
     ["lead","Input lead","Simulation frames sent ahead"],
     ["ready_ms","Control readiness","Time relative to the deadline (ms)",0],
     ["work_ms","Simulation and drawing","Time spent in each successful update (ms)"],
@@ -103,8 +107,10 @@ function inspect(index) {
     el("seek").value = current;
     el("frame").textContent = "Frame " + series[0][current].frame;
     table("detail", ["Gap (ms)","Input (ms)","Lead","Retries","Ready (ms)","Resume (ms)","Work (ms)",
+        ...(sampling ? ["Sample (ms)"] : []),
         ...(run.render ? ["First draw (ms)","Full draw (ms)","Blended"] : []), ...(motion ? ["Travel (px)"] : [])],
         series.map(s => {const t = s[current]; return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
+            ...(sampling ? [fmt(t.sample_ms)] : []),
             ...(run.render ? [fmt(t.input_draw_ms),fmt(t.input_full_draw_ms),t.interpolated_objects] : []),
             ...(motion ? [t.max_motion_px] : [])];}));
     document.querySelectorAll(".cursor").forEach(line => {
@@ -134,7 +140,7 @@ function render() {
         values.forEach((s,j) => {
             let path = "";
             for (let i=0;i<size;i++) if (s[i] != null) {
-                if (key === "input_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
+                if (key === "input_ms" || key === "sample_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
                 else path += (path ? (key === "lead" ? "H"+x(i)+"V" : "L"+x(i)+" ") : "M"+x(i)+" ") + y(s[i]);
             }
             if (path) html += '<path d="'+path+'" stroke="'+colors[j]+'" fill="none" stroke-width="1.6" opacity=".8"/>';

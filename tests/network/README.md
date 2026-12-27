@@ -6,6 +6,7 @@ LegacyClonk runs the same game on each machine. In the default decentralized mod
 
 * Use the decentralized mode with direct UDP connections where possible. If two clients cannot connect to each other, the host can forward their messages.
 * **Control rate 1** sends input each simulation frame. This is the new default for hosts without an explicit setting. An existing host can select it in the lobby. Rate 2 batches two steps and may be useful when packet rate is constrained. All players follow the host's rate.
+* With two players on separate machines, rate 1 and a direct UDP connection, an empty packet can pick up a key pressed a little later in the same step. This works independently of motion smoothing. Groups, spectators and central or asynchronous games keep their usual send schedule.
 * **SmoothNetworkMotion** in the Graphics section enables a second draw when there is time. Set it to false to compare presentation costs on slower machines. This is local to each player.
 * Type `/chart timing` in the in-game chat to see recent step and draw rates, P99 and maximum step gaps, hitch count, steps that waited on controls, control rate and input lead. This local command reports up to 180 completed intervals, about five seconds. The usual `/chart` still opens the graphs.
 * The connection display's `l` counter reports UDP fragments requested in the last statistics interval, about one second. A retry can count the same fragment twice. A successful backup can hide a drop from the receiver entirely.
@@ -29,7 +30,7 @@ The ranking favors a reduction in visible pauses and input delay with low risk t
 
 ## Measured results
 
-These are individual local runs on Apple Silicon with two real macOS engine processes, Lava Caves, decentralized controls, seed 7, 60 warmup frames and 600 measured steps. The baseline uses the original scheduling with test instrumentation. The middle row in each group keeps the original control rate and was measured before the last refinements to UDP retries and backup duration. The last row uses the final build and new default. Each column gives the worse of the two peers. Times are milliseconds. A hitch is an interval longer than 42 ms.
+These are individual local runs on Apple Silicon with two real macOS engine processes, Lava Caves, decentralized controls, seed 7, 60 warmup frames and 600 measured steps. The baseline uses the original scheduling with test instrumentation. The middle row in each group keeps the original control rate and was measured before the last refinements to UDP retries and backup duration. The last row uses the new default. This comparison predates the two-player input sampling change below. Each column gives the worse of the two peers. Times are milliseconds. A hitch is an interval longer than 42 ms.
 
 | Network | Build and rate | Steps/s | P99 gap | Max gap | Hitches | P95 queued input |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -56,6 +57,25 @@ A second comparison used the Track scenario, 750 measured steps, 70 ms RTT and k
 | Off | 35.71 | 6 | 34.58 | 83.04 | 86.24 | 86.24 |
 | On | 71.38 | 3 | 19.53 | 82.69 | 85.63 | 100.30 |
 
+### Collecting newer input in two-player games
+
+These runs isolate the change to input sampling, before adding a safety check for slow rendering. Both builds already use pacing, UDP repair, rate 1 and motion smoothing. The two players ran Track with 60 warmup frames, 530 measured steps and SDL key events at varying offsets (`--sweep-keys`, seed 23). Delay varied independently in each direction with zero configured loss. The table shows the worse player per column, in milliseconds. There were no simulation gaps over 42 ms or peer disagreements in either set of ten runs.
+
+| RTT | One-way jitter | P95 key to first draw before | After | P99 step before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | ±3 | 58.47 | 51.93 | 30.36 | 30.37 |
+| 40 | ±5 | 86.21 | 68.86 | 30.45 | 30.49 |
+| 50 | ±6 | 87.13 | 69.18 | 30.49 | 30.38 |
+| 56 | ±6 | 84.74 | 72.67 | 30.57 | 30.34 |
+| 70 | ±7 | 86.64 | 84.92 | 30.21 | 32.13 |
+| 90 | ±8 | 113.86 | 99.77 | 30.51 | 30.53 |
+| 100 | ±10 | 113.09 | 99.44 | 30.58 | 30.49 |
+| 110 | ±7 | 113.59 | 98.14 | 30.44 | 34.42 |
+| 140 | ±12 | 141.76 | 126.25 | 30.41 | 30.42 |
+| 190 | ±18 | 167.66 | 157.52 | 30.74 | 30.27 |
+
+An input just after the old send time can save a full 28 ms step. The benefit varies with the fraction of a step available after allowing for transit and jitter. At 70 ms RTT the worst player's waits rose from one to seven in 530 steps for a relatively small gain. The 110 ms run also had a larger P99 gap. Check both latency and pacing across several seeds before tuning the margin.
+
 ### Recovering a direct route in group games
 
 The Track test blocked direct client connections for 25 seconds on the 70 ms RTT profile, with seed 23, 60 warmup frames and 1,800 measured steps. The old three-player build continued to forward through the host for the rest of the run. The updated clients resumed direct traffic in both directions. The table compares the slowest client's P95 key-to-first-draw time during the first 300 and last 500 measured steps. The host already had direct connections.
@@ -72,6 +92,7 @@ The three-player host had one 46.5 ms step when a client reduced its lead from t
 * The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
 * A ready control could set a flag while the Unix main loop was blocked in `poll`. Missing a deadline by a few milliseconds could cost an entire frame. The main thread now arms a wakeup for the specific missing tick under the control lock. Completion posts a main-thread event and checks that the same tick is still blocked. SDL input arriving during the wait is collected before the next update.
 * [The input scheduler](../../src/C4ControlTiming.h) considers the slowest active direct peer, the full host round trip for a central client and a conservative estimate for forwarding. A first measured ping primes the estimate. Variation in control readiness and repeated misses can increase the lead. A stable lower delay allows the lead to shrink, with faster recovery from large overshoots. Racing to catch up with an intentional buffer would undo its benefit.
+* [Late input polling](https://www.libretro.com/index.php/category/automatic-frame-delay/) can make better use of time before a deadline. Here the deadline is the send time of a future network control. After half a second of stable play, the two-player scheduler reserves the transit estimate, 1.5 times the observed variation in packet spacing and 5 ms for scheduling. With at least 4 ms left it can hold the last empty packet for up to half a step. The current simulation step must already be ready. Only player controls can use this window. A batch that also contains synchronized game events stays queued in its original order. The window closes for dialogs, late controls, a change in input lead or a local overrun beyond the scheduling allowance.
 * The reliable UDP stream delivers packets in sequence. A lost file-status reply can therefore delay movement. Polling for all file statuses now runs on demand for downloads or a visible progress display. Status changes and new connections still trigger updates.
 * A client can reach another player through the host or use TCP when direct UDP is unavailable. The engine used to stop trying a direct address after the initial attempts. A path that opened later could go unused for the rest of the game. With a working fallback, the client now keeps trying its known UDP addresses, backing off to one attempt per peer every 48 seconds. The existing connection remains usable throughout.
 * A newer cumulative acknowledgment can overtake an older request for the same fragment. The sender now ignores already acknowledged requests. For an outstanding gap the receiver allows 12 ms for reordering and requests any missing fragments. It retries a single small gap once after 32 ms in case the request itself was lost. Further retries start at 120 ms and back off to the one-second heartbeat. If unacknowledged traffic goes quiet for 90 ms the sender announces its sequence number once. This can reveal a lost final packet even when there is no later data.
@@ -184,6 +205,7 @@ For code changes, first run CTest or both fast suites. Follow with WAN, jitter a
 * Each step spans two successive advances of the simulation. A repeated attempt to advance is a wait. A hitch is a gap above 1.5 times the configured step, normally 42 ms. Averages alone can conceal a one-second freeze, so inspect the maximum as well as P99.
 * `ready_ms` is the signed time when all required controls became available relative to the first attempt at the tick. A negative value means they were early. For a late control, `resume_ms` measures the time until consumption. Large gaps with early controls point to local scheduling or processing. Check `work_ms`, which includes drawing in a graphical run.
 * Headless runs measure the time from queuing a player command to its actual execution. `--render` opens game windows. `--keyboard` schedules press and release events for each game's own SDL queue 12 ms after a step begins. `--sweep-keys` varies the requested delay from 1 to 27 ms over 27 inputs at the standard game speed. Both modes time from the actual SDL event, including any subsequent event handling. Hardware input, display scanout and real Internet routing are outside this test.
+* `deferred_sends` counts packets left open for newer input and `deferred_inputs` counts how many picked up a player command. The timeline's `sample_ms` shows when the main thread actually sent those packets relative to tick start. OS and drawing delays can push this past the intended deadline. The driver fails if any measured group, central, asynchronous or higher control rate run uses the two-player input window.
 * In windowed runs `input_draw_p95_ms` measures from each local event to the first completed draw after execution. `input_full_draw_p95_ms` waits for a draw without interpolation. An action can be blocked by terrain or game logic, so a completed draw does not guarantee a visible change.
 * `motion_fps` counts draws per second in which at least one visible object's drawing position changed. `motion_p95_px` is the P95 of the largest change along either axis between consecutive draws. Both measurements use world coordinates after interpolation, excluding camera movement, newly visible objects, static backgrounds, parallax layers and contained objects. These measurements sample the engine's drawing coordinates. For a meaningful `--min-motion-fps` threshold, use a scenario with continuous motion such as Track.
 * The driver checks every sampled frame for active players, matching control ticks, RNG counts, object counts, aggregate crew position and an ordered checksum of object positions, velocities, actions and energy. It also checks particle counts, terrain movement and spatial index counters. It compares executed command sequences and requires the queued local inputs to execute. These checks cover selected simulation state. They cannot detect every possible divergence in terrain or script memory.

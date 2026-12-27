@@ -17,6 +17,7 @@ namespace C4NetworkTest
 	void BeginTick();
 	void EndTick(bool drawn);
 	void OnReady(std::uint32_t ready, std::int32_t expected, int transit);
+	void OnInputSample(bool captured);
 	void OnControl(int player, int command);
 	void OnRepair(int fragments);
 	void OnPresent(int phase);

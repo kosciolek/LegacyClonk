@@ -143,6 +143,29 @@ class ComparisonTests(unittest.TestCase):
 
 
 class TraceTests(unittest.TestCase):
+    def test_two_player_input_deadlines_must_not_change_other_modes(self):
+        for players, rate, mode in [(3, 1, 0), (4, 1, 0), (2, 1, 1), (2, 1, 2), (2, 2, 0)]:
+            data = netbench.read_trace(
+                f"NET,settings,{rate},{mode},28\nNET,tick,0,500,1,1,2,1,1,{players},7,9,10,1\n"
+                "NET,sample,1,14000,1\n"
+                f"NET,tick,28000,29000,2,2,2,1,1,{players},7,9,10,1\n")
+            with self.assertRaisesRegex(ValueError, "input deadline"):
+                netbench.check_peers([data] * players, 1, 2)
+
+    def test_input_sampling_counts_only_measured_steps(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,sample,0,14000,1
+NET,sample,1,12000,0
+NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+NET,sample,2,14500,1
+NET,tick,56000,56500,3,3,2,1,1,2,7,9,10,1
+""")
+        timeline = []
+        stats = netbench.summarize(data, 1, 3, timeline)
+        self.assertEqual(stats["deferred_sends"], 2)
+        self.assertEqual(stats["deferred_inputs"], 1)
+        self.assertEqual([s.sample_ms for s in timeline], [12, 14.5])
+
     def test_fragment_requests_are_counted_across_statistics_intervals(self):
         data = netbench.read_trace("NET,repair,1\nNET,repair,2\n")
         self.assertEqual(data.requested_fragments, 3)
