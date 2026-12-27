@@ -115,6 +115,21 @@ The next comparison isolates that extra input time at rate 1. Both players and t
 
 These are individual local runs. Allowing time for later input can lead to more short waits, even with no gap over 42 ms. In the 70 ms direct case the worse player had three waits after the change and none before.
 
+### Standalone server
+
+The same tests also ran with a macOS `USE_CONSOLE` executable serving two windowed clients. The server and both clients ran the same revision of the networking code. These results include the changes to backup traffic for busy hosts below. The server had no hitches in the four clean runs and never deferred a control for input.
+
+| Route | P99 step (ms) | Hitches | P95 key to first draw (ms) | P95 key to full draw (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Direct, 50 ms RTT | 30.39 | 0 | 68.76 | 84.40 |
+| Through server, 50 ms RTT | 30.37 | 0 | 97.55 | 113.60 |
+| Direct, 70 ms RTT | 30.45 | 0 | 82.76 | 98.28 |
+| Through server, 70 ms RTT | 30.43 | 0 | 127.59 | 142.68 |
+| Direct, 70 ms RTT, 2% loss | 46.65 | 7 | 142.80 | 156.86 |
+| Through server, 70 ms RTT, 2% loss | 42.12 | 6 | 160.95 | 180.50 |
+
+With the direct connection blocked for the first 25 seconds, the first direct control passed at 25.22 seconds. The worse client's P95 key-to-first-draw time fell from 126.94 ms over the first 300 measured steps to 84.15 ms over the final 500. In 1,800 measured steps the worst client had two gaps of 43–44 ms, one with the controls already available.
+
 ### Recovering a direct route in group games
 
 The Track test blocked direct client connections for 25 seconds on the 70 ms RTT profile, with seed 23, 60 warmup frames and 1,800 measured steps. The old three-player build continued to forward through the host for the rest of the run. The updated clients resumed direct traffic in both directions. The table compares the slowest client's P95 key-to-first-draw time during the first 300 and last 500 measured steps. The host already had direct connections.
