@@ -109,7 +109,7 @@ Remark: In order to join network games with other players (who use release binar
 
 ### Network performance
 
-See the [network test guide](tests/network/README.md) for the latency and rendering controls, design notes, and a local multiplayer benchmark with packet loss, delay and jitter.
+See [multiplayer improvements](improvements.md) for measured gains and tradeoffs. The [network test guide](tests/network/README.md) covers the latency and rendering controls, design notes, and a local multiplayer benchmark with packet loss, delay and jitter.
 
 ## Contact
 
