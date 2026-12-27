@@ -246,6 +246,7 @@ The default server is a desktop build running with `/console`. To test the stand
 | `jitter` | 48 ± 20 ms each way |
 | `distant` | 95 ± 18 ms each way |
 | `loss` | WAN with 2% independent datagram loss |
+| `control-loss` | WAN with a 2% chance of dropping the first transmission of each recognized control, independently in each direction |
 | `reorder` | WAN with independent delivery order |
 | `recovery` | Drop one host control and its first repair request |
 | `stale` | Drop one host control and delay its first repair request until a later acknowledgment overtakes it |
@@ -254,6 +255,8 @@ The default server is a desktop build running with `/console`. To test the stand
 | `mixed` | One remote player on WAN, everyone else on LAN |
 
 Delays are uniform within the indicated range. The relay preserves packet order per direction except in `reorder` and for the delayed request in `stale`. Timed faults start on the first control covering a frame at least 16 steps after warmup. The summary records its number as `fault_control`. With more than two players the timed faults affect the host and first client. The seed fixes the random choices per link. OS scheduling, message order, loading time and timer coalescing can still change individual samples.
+
+Use `control-loss` to compare recovery policies. The relay counts original control packets on each direction of each link, including the small guest forwarding requests. With the same seed it drops the same control numbers even when one build sends more acknowledgments or extra copies. The numbers refer to transmission order. A forwarding host can send several players' controls in one step and the order can change. Background traffic, backups and repairs all get through. Also test `loss`, where any datagram can disappear.
 
 For a custom connection, use `--link RTT_MS JITTER_MS LOSS_PCT` in place of a preset. The relay halves the round trip, varies each direction independently by up to the jitter value and drops packets at the requested percentage. A jitter value larger than half the round trip would give negative delays. This example reproduces the 50 ms row of the two-player table with 19–31 ms each way and no loss.
 

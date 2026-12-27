@@ -36,6 +36,7 @@ PROFILES = {
     "asymmetric": (35, 5, 0),
     "jitter": (48, 20, 0),
     "loss": (35, 7, 0.02),
+    "control-loss": (35, 7, 0),
     "reorder": (35, 7, 0),
     "recovery": (35, 7, 0),
     "stale": (35, 7, 0),
@@ -102,6 +103,10 @@ class Link:
         self.trigger = trigger
         self.delay, self.jitter, self.loss = PROFILES[profile]
         self.rng = random.Random(seed)
+        if profile == "control-loss":
+            # Separate streams keep the loss schedule independent of
+            # send order, background traffic and the number of copies.
+            self.control_rng = [random.Random(f"{seed}/{i}") for i in range(2)]
         self.dropped = self.controls = self.repeated = self.bytes = 0
         self.seen = set()
         self.missing = None
@@ -122,6 +127,7 @@ class Link:
                 self.blocked += 1
                 return None
         control = False
+        drop_control = False
         if len(data) >= 14 and data[0] == 4:
             nr, start = struct.unpack_from("=II", data, 1)
             control = start == nr and (data[13] == 0x40 or (not from_host and forwarded_control(data[13:])))
@@ -129,6 +135,8 @@ class Link:
                 self.repeated += 1
             elif start == nr:
                 self.types[hex(data[13])] += 1
+                if control and self.profile == "control-loss":
+                    drop_control = self.control_rng[from_host].random() < .02
                 if from_host and data[13] == 0x40:  # PID_Control
                     self.controls += 1
                     if self.profile in ("recovery", "stale") and self.controls == self.trigger:
@@ -146,7 +154,7 @@ class Link:
                     return 1500
                 self.dropped += 1
                 return None
-        if (from_host and now < self.burst_end) or self.rng.random() < self.loss:
+        if drop_control or (from_host and now < self.burst_end) or self.rng.random() < self.loss:
             self.dropped += 1
             return None
         if control:

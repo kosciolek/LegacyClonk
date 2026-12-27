@@ -87,6 +87,28 @@ class LauncherTests(unittest.TestCase):
 
 
 class LinkTests(unittest.TestCase):
+    def test_control_loss_ignores_backups_acks_and_opposite_traffic(self):
+        def drops(seed, noisy):
+            link = netbench.Link("control-loss", seed)
+            lost = []
+            for i in range(1, 601):
+                # Direct control one way, guest's forward request the other.
+                body = bytes.fromhex("04 01 00 04 40 01 00 ff")
+                packet = struct.pack("=BIII", 4, i, i, len(body)) + body
+                if noisy:
+                    link.delay_ms(struct.pack("=BIIIB", 4, i, i, 1, 0x40), True)
+                    self.assertIsNotNone(link.delay_ms(bytes([5]) + bytes(20), False))
+                if link.delay_ms(packet, False) is None:
+                    lost.append(i)
+                if noisy:
+                    self.assertIsNotNone(link.delay_ms(packet, False))
+            return lost
+
+        selected = drops(23, False)
+        self.assertTrue(selected)
+        self.assertEqual(selected, drops(23, True))
+        self.assertNotEqual(selected, drops(19, True))
+
     def test_direct_group_run_needs_controls_in_both_directions(self):
         link = netbench.Link("wan", 9)
         control = struct.pack("=BIIIB", 4, 1, 1, 1, 0x40)
