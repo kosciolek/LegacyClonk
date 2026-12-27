@@ -192,7 +192,8 @@ bool C4GameControlNetwork::CanSamplePlayerInput() const
 		return false;
 	auto peer = pNetwork->Clients.GetNextClient(nullptr);
 	if (peer && peer->isLocal()) peer = peer->getNext();
-	return peer && peer->isActivated() && peer->getMsgConn() && peer->getMsgConn()->getProtocol() == P_UDP;
+	const auto connection = peer && peer->isActivated() ? peer->getMsgConn() : nullptr;
+	return connection && connection->getProtocol() == P_UDP && connection->getPingTime() >= 0;
 }
 
 bool C4GameControlNetwork::DeferEmptyInput()

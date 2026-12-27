@@ -88,6 +88,19 @@ public:
 	{
 		const int intervalMs = frameMs * controlRate;
 		const int previousLead = preSend;
+		// Once measured, a connection always has a ping. Losing that
+		// sample means a different path is taking over. Keep the existing
+		// lead and allow one extra step on a miss until its first reply.
+		if (transitMs < 0 && averageUs >= 0)
+		{
+			if (late && !routeCushion)
+			{
+				preSend = std::min(preSend + 1, MaxPreSend);
+				routeCushion = true;
+			}
+			cleanMs = stableMs = lastInterval = 0;
+			return;
+		}
 		// Prime immediately, then smooth over roughly two seconds of game
 		// time. A missing ping (-1) and a valid zero-ms LAN reply differ.
 		if (transitMs >= 0)
@@ -95,6 +108,13 @@ public:
 			const int sample = std::min(transitMs, 15000) * 1000;
 			if (averageUs < 0)
 				averageUs = sample;
+			else if (!lastInterval)
+			{
+				// Re-prime after a path change, with the same limit as a
+				// confirmed step in transit time below.
+				averageUs = std::min(sample, averageUs + 2 * frameMs * 1000);
+				routeCushion = false;
+			}
 			else
 			{
 				// A pong stuck behind a lost packet can be hundreds of ms
@@ -179,6 +199,7 @@ private:
 	std::optional<std::uint32_t> inputDeadline;
 	int preSend{1}, averageUs{-1}, jitterUs{0};
 	int cleanMs{0};
+	bool routeCushion{false};
 	int lastInterval{0}, missScore{0}, stableMs{0}, stallMemoryMs{0};
 	std::uint32_t lastReady{0};
 };

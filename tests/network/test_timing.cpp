@@ -130,6 +130,26 @@ int main()
 	t = {};
 	for (int i = 0; i < 200; ++i) assert(tick(i % 2) == 1);
 
+	// A UDP connection replacing a fast TCP fallback has no ping for
+	// up to a second. Once a control is late, don't keep sending with
+	// the stale LAN budget. The first ping belongs to the new route.
+	t = {};
+	for (int i = 0; i < 80; ++i) t.Update(0, now += 28, false, 28, 1);
+	t.Update(-1, now += 28, false, 28, 1);
+	assert(t.InputDelayMs(28) == 0);
+	assert(t.PreSend() == 1);
+	t.Update(-1, now += 63, true, 28, 1);
+	assert(t.PreSend() == 2);
+	for (int i = 0; i < 32; ++i) t.Update(-1, now += 28, i < 4, 28, 1);
+	assert(t.PreSend() == 2);
+	t.Update(35, now += 28, false, 28, 1);
+	assert(t.AverageUs() == 35000);
+	assert(t.PreSend() == 2);
+	// A single stalled first reply is not enough to add many steps.
+	t.Update(-1, now += 28, false, 28, 1);
+	t.Update(630, now += 28, false, 28, 1);
+	assert(t.PreSend() <= 4);
+
 	// Millisecond timer rollover and maximum latency cannot wrap the estimate.
 	t = {};
 	now = std::numeric_limits<std::uint32_t>::max() - 112;

@@ -103,6 +103,10 @@ The TCP fallback test uncovered two additional cases. Simultaneous TCP connectio
 
 On loopback, with UDP blocked for 25 seconds, the first two-player UDP control arrived at 25.67 seconds after the fix, down from 41.58 seconds on the same seed. Both runs had zero hitches. In a separate four-player test all six pairs resumed UDP within 26.02 seconds of each pair's first attempt. No player waited for a control in the 2,000 measured steps. Three processes had one 48–51 ms gap on the same frame while their controls were already available.
 
+An additional stress test used `--profile wan --tcp-fallback 25 --scenario track --sweep-keys --frames 1800 --warmup 60 --seed 23`. This introduces a sudden jump from local TCP to 70 ms RTT on UDP. When a measured path changes to one without a ping, the scheduler now holds its lead, suspends late sampling and allows one extra step after the first miss. The first ping on the new path updates the estimate immediately, with a two-step cap on increases. In this run the two players went from two and three hitches to one each. The largest gap fell from 59.1 to 43.7 ms. Two repeats with an eight-second block and different seeds also had at most one hitch per player.
+
+The first control on a new path can still arrive late. With four players, paths can change several seconds apart and one player had three 43–47 ms gaps. If this happens frequently in real matches, measure the auto-accepted UDP handshake round trip and test using it to estimate transit before the first control goes out. Exclude handshakes that wait for a login decision or a retransmission.
+
 ## Where the stalls came from
 
 * The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
