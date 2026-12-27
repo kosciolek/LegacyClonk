@@ -229,7 +229,9 @@ static void restart(char *argv[])
 
 int main(int argc, char *argv[])
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) && !defined(USE_CONSOLE)
+	// Only the app bundle lives under clonk.app/Contents/MacOS. The
+	// standalone server uses the game directory supplied by its launcher.
 	std::string enginePath{argv[0]};
 	if (const auto originalPath = GetNonTranslocatedPath(argv[0]); originalPath)
 	{
