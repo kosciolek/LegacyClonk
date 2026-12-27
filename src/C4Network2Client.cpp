@@ -104,16 +104,24 @@ void C4Network2Client::RemoveConn(C4Network2IOConnection *pConn)
 void C4Network2Client::CloseConns(const char *szMsg)
 {
 	C4PacketConnRe Pkt(false, false, szMsg);
-	C4Network2IOConnection *pConn;
-	while ((pConn = pMsgConn))
+	// Notify both connections before closing either. On an orderly guest
+	// exit, a short outage can otherwise take both the ordered goodbye
+	// and the UDP close, leaving the host waiting for a 30 s ping timeout.
+	const auto notify = [&Pkt](C4Network2IOConnection *conn)
 	{
-		// send packet, close
-		if (pConn->isOpen())
-		{
-			pConn->Send(MkC4NetIOPacket(PID_ConnRe, Pkt));
-			pConn->Close();
-		}
-		// remove
+		if (!conn || !conn->isOpen()) return false;
+		return conn->Send(MkC4NetIOPacket(PID_ConnRe, Pkt)) && conn->getProtocol() == P_UDP && conn->isAccepted();
+	};
+	bool sentUDP = notify(pMsgConn);
+	if (pDataConn != pMsgConn) sentUDP |= notify(pDataConn);
+	// Wait once on the departing guest only, never on a host removing
+	// a player or on peers still playing the match.
+	if (sentUDP && isHost() && !isLocal())
+		std::this_thread::sleep_for(std::chrono::milliseconds(32));
+
+	while (auto pConn = pMsgConn)
+	{
+		if (pConn->isOpen()) pConn->Close();
 		RemoveConn(pConn);
 	}
 }

@@ -185,6 +185,21 @@ An additional stress test used `--profile wan --tcp-fallback 25 --scenario track
 
 The first control on a new path can still arrive late. With four players, paths can change several seconds apart and one player had three 43–47 ms gaps. If this happens frequently in real matches, measure the auto-accepted UDP handshake round trip and test using it to estimate transit before the first control goes out. Exclude handshakes that wait for a login decision or a retransmission.
 
+### Leaving a match
+
+A guest sends a final message on its ordered connection and closes UDP. When both packets left less than a millisecond apart, one short interruption could lose them together. The server would wait for its 30-second ping timeout, even if the guest had closed TCP cleanly. The departing guest now notifies both connections before closing either, allowing 32 ms between the message and the UDP close. This adds no packets. A host removing a player never sleeps for this.
+
+These are three-player Track games with 70 ms RTT, seed 23 and one guest leaving at step 170. The relay blocked that guest's traffic to the host for 15 ms starting at the first UDP goodbye. The table shows the largest gap on any remaining process. The surviving players stayed synchronized after the departure.
+
+| Route | Before | After |
+| --- | ---: | ---: |
+| Standalone server, direct links | 30,155 ms | 167 ms |
+| Standalone server, UDP plus a local TCP connection | 30,575 ms | 142 ms |
+| Standalone server, forwarding | 30,605 ms | 112 ms |
+| Playing host, direct links | 30,463 ms | 140 ms |
+
+With no outage, the standalone direct runs took 140 and 112 ms. The host still has to synchronize player removal. A crashed process or an interruption that loses both notices can still produce a long pause. Cutting the general timeout would also remove players during temporary outages.
+
 ## Where the stalls came from
 
 * The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
