@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LegacyClonk · Network test</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f2;color:#162d2c;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;padding:32px clamp(14px,4vw,48px);margin:auto}
+header,p{color:#516461} header{display:flex;justify-content:space-between;font-size:13px}
+h1{font-size:clamp(24px,4vw,40px);margin:12px 0 0;letter-spacing:-.04em}
+h2{font-size:16px;margin:0} p{margin:5px 0 15px}
+section{margin:18px 0;background:white;box-shadow:0 1px 3px #0727220d;border:1px solid #dfe5df;border-radius:12px}
+.scroll{overflow:auto} table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:14px}
+th:first-child,td:first-child{position:sticky;left:0;background:white}
+th,td{padding:9px 14px;border-bottom:1px solid #edf1ed}
+#detail td,#detail th{padding:8px 10px}
+#drawing:not(:empty){border-top:2px solid #e1ebe6}
+th{font-size:12px;font-weight:550;color:#506461}
+th:first-child,td:first-child{text-align:left;font-weight:650} tr:last-child td{border-bottom:0}
+.controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px}
+input{min-width:120px;flex:1;accent-color:#057368}
+button{color:#154c44;border:1px solid #cadaD6;background:#f4faf7;font:inherit;font-size:13px;border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover{background:#e2f1e9} button:disabled{opacity:.5;cursor:default}
+#frame{min-width:100px;font-weight:650}
+.plot{padding:14px 16px 6px;border-top:1px solid #e8eee8}
+svg{display:block;width:100%;height:100px;cursor:crosshair;touch-action:pan-y}
+svg text{font:12px system-ui;fill:#58716d} .plot span,footer{font-size:13px;color:#516461}
+.plot>div{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+footer{padding-bottom:24px} #info{overflow-wrap:anywhere}
+</style>
+<main>
+<header><b>LegacyClonk / Network test</b><span id="seed"></span></header>
+<h1 id="title"></h1>
+<p id="info"></p>
+<section class="scroll"><table id="summary"></table><table id="drawing"></table></section>
+<p id="traffic"></p>
+<section>
+<div class="controls">
+<label id="frame" for="seek"></label>
+<input id="seek" type="range" min="0" step="1">
+<button id="worst">Longest gap</button><button id="next">Next hitch</button>
+</div>
+<div class="scroll"><table id="detail"></table></div>
+<div id="plots"></div>
+</section>
+<footer>Each row covers the step from the selected frame to the next. Negative readiness means the controls arrived early. Resume time runs from a late control becoming ready to the game consuming it. Input delay ends at execution. First draw and full draw measure from the same input to the next completed draw and the next draw without interpolation. These times exclude display latency. Traffic includes startup and shutdown.</footer>
+</main>
+<script>
+"use strict";
+const [run, traces] = __TRACE_DATA__;
+const el = id => document.getElementById(id);
+const roles = Object.keys(traces), series = Object.values(traces), size = series[0].length;
+const comparing = Boolean(run.comparison);
+const players = comparing ? roles.length / 2 : roles.length;
+const colors = comparing
+    ? ["#c2502c","#935400","#a42d61","#bf7856"].slice(0,players).concat(["#007466","#2555a4","#6042bc","#438893"])
+    : ["#06796e","#cc532a","#7053c7","#96700a"];
+const mode = ["Decentralized", "Central", "Async"][run.mode];
+const frameMs = run.frame_ms, hitch = frameMs * 1.5;
+el("title").textContent = run.profile.toUpperCase() + " · " + players + " players" + (comparing ? " · Before and after" : "");
+el("seed").textContent = "Seed " + run.seed;
+el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", size + " frames",
+    frameMs + " ms per frame", comparing ? "" : "Control rate " + run.rate, run.render ? "Windowed" : "Headless",
+    run.sweep_keys ? "SDL keys at varying offsets" : run.keyboard ? "SDL keys" : "Queued controls",
+    run.render && !comparing ? "Smoothing " + run.smoothing : "",
+    run.fault_control && !comparing ? "Fault at control " + run.fault_control : ""].filter(Boolean).join("   /   ");
+el("traffic").textContent = comparing
+    ? run.comparison.map(s => [s.label, "rate " + s.rate, run.render ? "smoothing " + s.smoothing : "",
+        s.packets.toLocaleString() + " packets", s.dropped + " dropped"].filter(Boolean).join(" · ")).join("    /    ")
+    : [run.packets.toLocaleString() + " UDP packets", run.dropped + " dropped",
+        run.repeated_data + " repeated", run.stale_requests + " stale requests",
+        (run.udp_payload_bytes / 1024).toFixed(1) + " KiB payload"].join("   ·   ");
+function table(id, headings, rows) {
+    const row = (tag, values) => "<tr>" + values.map(v => "<" + tag + ">" + (v ?? "—") + "</" + tag + ">").join("") + "</tr>";
+    el(id).innerHTML = row("th", ["Peer", ...headings]) + rows.map((r,i) =>
+        row("td", ["<span style='color:" + colors[i] + "'>● &nbsp;" + roles[i] + "</span>", ...r])).join("");
+}
+table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches","Waits","P95 input (ms)"],
+    Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.waits,s.input_p95_ms]));
+const motion = Object.values(run.peers).some(s => s.motion_fps != null);
+if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (ms)","P95 full draw (ms)",
+    ...(motion ? ["Moving draws/s","P95 travel (px)"] : [])],
+    Object.values(run.peers).map(s => [s.present_fps,s.present_p99_ms,s.input_draw_p95_ms,s.input_full_draw_p95_ms,
+        ...(motion ? [s.motion_fps,s.motion_p95_px] : [])]));
+const gaps = series[0].map((_,i) => Math.max(...series.map(s => s[i].gap_ms)));
+const worst = gaps.reduce((a,v,i) => v > gaps[a] ? i : a,0);
+const hitches = gaps.flatMap((v,i) => v > hitch ? [i] : []);
+const plots = [
+    ["gap_ms","Simulation gap","Hitches exceed " + hitch + " ms",hitch],
+    ["input_ms","Local input delay","Time to execute each press and release (ms)"],
+    ["lead","Input lead","Simulation frames sent ahead"],
+    ["ready_ms","Control readiness","Time relative to the deadline (ms)",0],
+    ["work_ms","Simulation and drawing","Time spent in each successful update (ms)"],
+    ["longest_present_ms","Presentation gap","Longest interval between completed draws in this step (ms)",hitch],
+    ["max_motion_px","Object motion","Largest change in a visible object's X or Y between draws, excluding camera movement (px)"]
+];
+const fmt = value => value == null ? null : Number(value.toFixed(2));
+let current = worst;
+function inspect(index) {
+    current = Math.max(0, Math.min(size - 1, index));
+    el("seek").value = current;
+    el("frame").textContent = "Frame " + series[0][current].frame;
+    table("detail", ["Gap (ms)","Input (ms)","Lead","Retries","Ready (ms)","Resume (ms)","Work (ms)",
+        ...(run.render ? ["First draw (ms)","Full draw (ms)","Blended"] : []), ...(motion ? ["Travel (px)"] : [])],
+        series.map(s => {const t = s[current]; return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
+            ...(run.render ? [fmt(t.input_draw_ms),fmt(t.input_full_draw_ms),t.interpolated_objects] : []),
+            ...(motion ? [t.max_motion_px] : [])];}));
+    document.querySelectorAll(".cursor").forEach(line => {
+        const x = 45 + current * (line.ownerSVGElement.viewBox.baseVal.width - 53) / (size - 1);
+        line.setAttribute("x1",x); line.setAttribute("x2",x);
+    });
+}
+function render() {
+    el("plots").replaceChildren();
+    for (const [key,label,note,limit] of plots) {
+        const values = series.map(s => s.map(row => row[key]));
+        if (!values.some(s => s.some(v => v != null))) continue;
+        const div = document.createElement("div");
+        div.className = "plot";
+        div.innerHTML = "<div><h2>" + label + "</h2><span>" + note + "</span></div><svg></svg>";
+        el("plots").append(div);
+        const svg = div.querySelector("svg"), width = svg.clientWidth;
+        svg.setAttribute("viewBox","0 0 " + width + " 100");
+        let lo = 0, hi = limit ?? 0;
+        for (const s of values) for (const v of s) if (v != null) {lo = Math.min(lo,v); hi = Math.max(hi,v);}
+        hi = Math.max(Math.ceil(hi),1); lo = Math.floor(lo);
+        const x = i => fmt(45 + i * (width - 53) / (size - 1));
+        const y = v => fmt(86 - (v-lo) * 74 / (hi-lo));
+        let html = "";
+        for (const n of [lo,hi]) html += '<text x="35" text-anchor="end" y="'+(y(n)+4)+'">'+n+'</text><path d="M45 '+y(n)+'H'+(width-8)+'" stroke="#dbe4e0"/>';
+        if (limit != null) html += '<path stroke="#b36150" stroke-dasharray="4 4" d="M45 '+y(limit)+'H'+(width-8)+'"/>';
+        values.forEach((s,j) => {
+            let path = "";
+            for (let i=0;i<size;i++) if (s[i] != null) {
+                if (key === "input_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
+                else path += (path ? (key === "lead" ? "H"+x(i)+"V" : "L"+x(i)+" ") : "M"+x(i)+" ") + y(s[i]);
+            }
+            if (path) html += '<path d="'+path+'" stroke="'+colors[j]+'" fill="none" stroke-width="1.6" opacity=".8"/>';
+        });
+        const divisions = width > 540 ? 6 : 3;
+        for (let i=0;i<=divisions;i++) {
+            const n = Math.round(i*(size-1)/divisions);
+            html += '<text y="99" text-anchor="'+(i===0?"start":i===divisions?"end":"middle")+'" x="'+x(n)+'">'+series[0][n].frame+'</text>';
+        }
+        svg.innerHTML = '<line class="cursor" y1="5" y2="86" stroke="#142c2b" stroke-dasharray="3 2" stroke-width="1.5"/>' + html;
+        svg.onpointermove = event => inspect(Math.round((event.clientX - svg.getBoundingClientRect().left - 45) * (size-1) / (width-53)));
+    }
+    inspect(current);
+}
+el("seek").max = size - 1;
+el("seek").oninput = event => inspect(+event.target.value);
+el("worst").onclick = () => inspect(worst);
+el("next").disabled = !hitches.length;
+el("next").onclick = () => inspect(hitches.find(i => i > current) ?? hitches[0]);
+window.onresize = render;
+render();
+</script>
+</html>

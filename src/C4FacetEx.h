@@ -33,12 +33,13 @@ public:
 
 public:
 	int TargetX, TargetY;
+	bool Interpolate{false};
 
 public:
-	void Default() { TargetX = TargetY = 0; C4Facet::Default(); }
+	void Default() { TargetX = TargetY = 0; Interpolate = false; C4Facet::Default(); }
 	void Clear() { Surface = nullptr; }
 
-	void Set(const C4Facet &cpy) { TargetX = TargetY = 0; C4Facet::Set(cpy); }
+	void Set(const C4Facet &cpy) { TargetX = TargetY = 0; Interpolate = false; C4Facet::Set(cpy); }
 	void Set(const C4FacetEx &cpy) { *this = cpy; }
 	void Set(C4Surface *nsfc, int nx, int ny, int nwdt, int nhgt, int ntx = 0, int nty = 0);
 

@@ -19,6 +19,7 @@
 #pragma once
 
 #include "C4ForwardDeclarations.h"
+#include "C4Presentation.h"
 #include "C4Rect.h"
 #include <C4Region.h>
 #include "Fixed.h"
@@ -97,7 +98,7 @@ public:
 	bool fIsNoOwnerViewport; // this viewport is found for searches of NO_OWNER-viewports; even if it has a player assigned (for network obs)
 	void Default();
 	void Clear();
-	void Execute();
+	void Execute(C4RenderPhase phase = C4RenderPhase::Normal);
 	void ClearPointers(C4Object *pObj);
 	void SetOutputSize(int32_t iDrawX, int32_t iDrawY, int32_t iOutX, int32_t iOutY, int32_t iOutWdt, int32_t iOutHgt);
 	void UpdateViewPosition(); // update view position: Clip properly; update border variables

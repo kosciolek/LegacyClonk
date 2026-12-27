@@ -28,6 +28,7 @@
 #include <C4Console.h>
 #include <C4Application.h>
 #include <C4Network2Dialogs.h>
+#include <C4Network2Stats.h>
 #include <C4Log.h>
 #include <C4Player.h>
 #include <C4GameLobby.h>
@@ -451,7 +452,7 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 		LogNTr("/observer [client] - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_SETTHESPECIFIEDCLIENTTOOB));
 		LogNTr("/fast [x] - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_SETTOFASTMODESKIPPINGXFRA));
 		LogNTr("/slow - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_SETTONORMALSPEEDMODE));
-		LogNTr("/chart - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_DISPLAYNETWORKSTATISTICS));
+		LogNTr("/chart [timing] - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_DISPLAYNETWORKSTATISTICS));
 		LogNTr("/nodebug - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_PREVENTDEBUGMODEINTHISROU));
 		LogNTr("/set comment [comment] - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_SETANEWNETWORKCOMMENT));
 		LogNTr("/set password [password] - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_SETANEWNETWORKPASSWORD));
@@ -694,8 +695,20 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 	}
 
 	// show chart
-	if (Game.IsRunning) if (SEqual(szCmdName, "chart"))
+	if (Game.IsRunning && SEqual(szCmdName, "chart"))
+	{
+		if (SEqualNoCase(pCmdPar, "timing") && Game.Control.isNetwork() && Game.pNetworkStatistics)
+		{
+			// This is a local diagnostic. Never enqueue it as a player command.
+			const auto stats = Game.pNetworkStatistics->frames.Measure(Application.iGameTickDelay);
+			LogNTr("Last {} steps, {:.1f} steps/s, {:.1f} draws/s, P99 {} ms, max {} ms",
+				stats.steps, stats.stepsPerSecond, stats.drawsPerSecond, stats.p99Ms, stats.maxMs);
+			LogNTr("{} hitches, {} steps waiting for controls, rate {}, lead {} frames",
+				stats.hitches, stats.waits, Game.Control.ControlRate, Game.Control.Network.getControlPreSend());
+			return true;
+		}
 		return Game.ToggleChart();
+	}
 
 	// custom command
 	if (Game.IsRunning && GetCommand(szCmdName))

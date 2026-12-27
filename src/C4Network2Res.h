@@ -333,6 +333,7 @@ protected:
 
 	// timings
 	time_t iLastDiscover, iLastStatus;
+	std::atomic<bool> progressRequested{false};
 
 	// object used for network i/o
 	C4Network2IO *pIO;

@@ -1,0 +1,297 @@
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import netbench
+import compare
+
+
+class LinkTests(unittest.TestCase):
+    def test_asymmetric_link_does_not_change_the_average_round_trip(self):
+        link = netbench.Link("asymmetric", 11)
+        for _ in range(50):
+            outbound = link.delay_ms(b"", True)
+            inbound = link.delay_ms(b"", False)
+            self.assertTrue(55 <= outbound <= 65)
+            self.assertTrue(5 <= inbound <= 15)
+
+    def test_scheduled_fault_occurs_in_the_measured_window(self):
+        for rate in (1, 2, 8, 20):
+            for warmup in (35, 80, 200):
+                trigger = netbench.fault_control(warmup, rate)
+                frame = (trigger - 1) * rate
+                self.assertGreaterEqual(frame, warmup + 16)
+                self.assertLess(frame, warmup + 16 + rate)
+                link = netbench.Link("recovery", 7, trigger)
+                for nr in range(1, trigger + 1):
+                    payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+                    self.assertEqual(link.delay_ms(payload, True) is None, nr == trigger)
+
+    def test_route_change_has_to_finish_before_cooldown(self):
+        link = netbench.Link("step", 7, 81)
+        link.controls = 190
+        with self.assertRaisesRegex(ValueError, "measured"):
+            link.validate(120)
+        link.validate(182)
+
+    def test_mixed_network_keeps_one_distant_player(self):
+        self.assertEqual(netbench.route_profile("mixed", 0, 1), "wan")
+        self.assertEqual(netbench.route_profile("mixed", 1, 2), "wan")
+        self.assertEqual(netbench.route_profile("mixed", 0, 2), "lan")
+        self.assertEqual(netbench.route_profile("recovery", 1, 2), "wan")
+
+    def test_loss_of_the_first_repair_request(self):
+        link = netbench.Link("recovery", 7)
+        for nr in range(1, 56):
+            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            self.assertEqual(link.delay_ms(payload, True) is None, nr == 55)
+        request = struct.pack("=B6I", 5, 23, 55, 0, 1, 0, 55)
+        self.assertIsNone(link.delay_ms(request, False))
+        self.assertIsNotNone(link.delay_ms(request, False))
+        self.assertIsNotNone(link.delay_ms(payload, True))
+        self.assertEqual(link.dropped, 2)
+        link.validate()
+
+    def test_recovery_must_actually_be_exercised(self):
+        with self.assertRaisesRegex(ValueError, "repair"):
+            netbench.Link("recovery", 4).validate()
+
+    def test_an_old_request_can_arrive_after_its_retry(self):
+        link = netbench.Link("stale", 7)
+        for nr in range(1, 56):
+            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            link.delay_ms(payload, True)
+        request = struct.pack("=B6I", 5, 23, 55, 0, 1, 0, 55)
+        self.assertGreater(link.delay_ms(request, False), 1200)
+        self.assertLess(link.delay_ms(request, False), 50)
+        self.assertEqual(link.dropped, 1)
+
+    def test_short_burst_blocks_back_to_back_copies(self):
+        link = netbench.Link("burst", 7)
+        for nr in range(1, 56):
+            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            link.delay_ms(payload, True, 10)
+        self.assertIsNone(link.delay_ms(payload, True, 10.001))
+        self.assertIsNotNone(link.delay_ms(payload, False, 10.001))
+        self.assertIsNotNone(link.delay_ms(payload, True, 10.020))
+        self.assertEqual(link.dropped, 2)
+
+    def test_route_changes_in_both_directions(self):
+        link = netbench.Link("step", 7)
+        for nr in range(1, 180):
+            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            for host in (True, False):
+                self.assertEqual(link.delay_ms(payload, host) > 70, 55 <= nr < 155)
+
+    def test_tail_budget_applies_to_both_peers(self):
+        stats = {"Host": {"max_ms": 33}, "Client": {"max_ms": 1050}}
+        self.assertEqual(netbench.failures(stats, {"max_ms": 300}),
+                         ["Client max_ms 1050 exceeds 300"])
+
+
+class ComparisonTests(unittest.TestCase):
+    def test_compare_overlays_each_peer_without_replacing_inputs(self):
+        baseline = dict(profile="wan", seed=7, rate=2, mode=0, frame_ms=28, frames=1, warmup=1,
+                        keyboard=False, render=False, via_host=False, scenario="game.c4s",
+                        peers={"Host": {}, "Client": {}}, packets=100, dropped=0)
+        with tempfile.TemporaryDirectory() as temp:
+            before, after, out = [Path(temp) / name for name in ("before", "after", "result")]
+            out.mkdir()
+            for folder, rate, us in ((before, 2, 50000), (after, 1, 28000)):
+                folder.mkdir()
+                (folder / "summary.json").write_text(json.dumps(dict(baseline, rate=rate)))
+                for role in baseline["peers"]:
+                    (folder / (role + ".log")).write_text(
+                        "NET,tick,0,500,1,1,2,1,1,2,7,9,10,0\n"
+                        f"NET,tick,{us},{us + 500},2,2,2,1,1,2,7,9,10,0\n")
+            comparison = compare.compare(before, after, out)
+            self.assertEqual(comparison["peers"]["Before Client"]["hitches"], 1)
+            self.assertEqual(comparison["peers"]["After Host"]["hitches"], 0)
+            self.assertEqual([s["rate"] for s in comparison["comparison"]], [2, 1])
+            self.assertIn("Before Client", (out / "report.html").read_text())
+            self.assertEqual(json.loads((before / "summary.json").read_text()), baseline)
+
+    def test_comparison_rejects_mismatched_network_conditions(self):
+        baseline = dict(profile="wan", seed=7, rate=1, mode=0, frame_ms=28, frames=600, warmup=60,
+                        keyboard=False, render=False, via_host=False, scenario="game.c4s", peers={"Host": {}})
+        compare.check_settings(baseline, dict(baseline, rate=2))
+        for field, value in (("seed", 3), ("mode", 1), ("frames", 599), ("profile", "lan"),
+                             ("keyboard", True), ("via_host", True), ("peers", {"Client": {}})):
+            with self.assertRaisesRegex(ValueError, field):
+                compare.check_settings(baseline, dict(baseline, **{field: value}))
+        with self.assertRaisesRegex(ValueError, "sweep"):
+            compare.check_settings(baseline, dict(baseline, sweep_keys=True))
+
+
+class TraceTests(unittest.TestCase):
+    def test_fragment_requests_are_counted_across_statistics_intervals(self):
+        data = netbench.read_trace("NET,repair,1\nNET,repair,2\n")
+        self.assertEqual(data.requested_fragments, 3)
+
+    def test_missing_scheduled_key_invalidates_the_latency_sample(self):
+        data = netbench.read_trace("NET,key,12000,66,0,2\nNET,key,50000,88,0,3\n")
+        with self.assertRaisesRegex(ValueError, "input"):
+            netbench.check_inputs(data, 60, 90)
+        netbench.check_inputs(data, 60, 77)
+
+    def test_motion_rate_counts_only_draws_that_move_visible_objects(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,present,500,1,1,3,200
+NET,present,14500,1,2,0,0
+NET,tick,28000,28500,2,2,2,1,1,2,7,9,10,1
+NET,present,28500,2,1,1,6
+NET,present,42500,2,2,0,3
+NET,tick,56000,56500,3,3,2,1,1,2,7,9,10,1
+NET,present,56500,3,0,0,3
+""")
+        timeline = []
+        stats = netbench.summarize(data, 1, 3, timeline)
+        self.assertEqual(stats["present_fps"], 71.43)
+        self.assertEqual(stats["motion_fps"], 53.57)
+        self.assertEqual(stats["motion_p95_px"], 6)
+        self.assertEqual([s.max_motion_px for s in timeline], [6, 3])
+
+    def test_presentation_latency_includes_half_step(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,key,12000,1,0,2
+NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+NET,exec,84000,2,0,2
+NET,present,86500,3,1,3
+NET,tick,84000,86500,3,3,2,1,1,2,7,9,10,1
+NET,present,100200,3,2,0
+""")
+        timeline = []
+        stats = netbench.summarize(data, 1, 3, timeline)
+        self.assertEqual(stats["input_p95_ms"], 72)
+        self.assertEqual(stats["input_draw_p95_ms"], 74.5)
+        self.assertEqual(stats["input_full_draw_p95_ms"], 88.2)
+        self.assertEqual(timeline[0].input_draw_ms, 74.5)
+        self.assertEqual(timeline[0].input_full_draw_ms, 88.2)
+
+    def test_normal_draw_uses_the_current_state(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,key,12000,1,0,2
+NET,exec,28000,1,0,2
+NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+NET,present,29000,2,0,0
+""")
+        stats = netbench.summarize(data, 1, 2)
+        self.assertEqual(stats["input_draw_p95_ms"], 17)
+        self.assertEqual(stats["input_full_draw_p95_ms"], 17)
+
+    def test_motion_disagreement_fails_even_when_crew_totals_match(self):
+        tick = "NET,tick,1000,1100,1,1,1,0,1,2,7,9,10,1\n"
+        data = netbench.read_trace(tick + "NET,state,1,123,4,0,8,9\n")
+        other = netbench.read_trace(tick + "NET,state,1,456,4,0,8,9\n")
+        with self.assertRaisesRegex(ValueError, "state diverged"):
+            netbench.check_peers([data, other], 1, 1)
+        with self.assertRaisesRegex(ValueError, "missing state"):
+            netbench.check_peers([data, netbench.read_trace(tick)], 1, 1)
+
+    def test_partial_trace_records_are_reported(self):
+        with self.assertRaisesRegex(ValueError, "malformed tick"):
+            netbench.read_trace("NET,tick,1000,1100,1,1")
+
+    def test_presentations_are_independent_of_simulation_steps(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,present,500,1,1,3
+NET,present,14500,1,2,0
+NET,tick,28000,28500,2,2,2,1,1,2,7,9,10,1
+NET,present,28500,2,1,1
+NET,present,42500,2,2,0
+NET,tick,56000,56500,3,3,2,1,1,2,7,9,10,1
+NET,present,56500,3,0,0
+""")
+        stats = netbench.summarize(data, 1, 3)
+        self.assertEqual(stats["fps"], 35.71)
+        self.assertEqual(stats["present_fps"], 71.43)
+        self.assertEqual(stats["present_p99_ms"], 14)
+        self.assertIsNone(stats["motion_fps"])
+        self.assertEqual(stats["interpolated_draws"], 2)
+
+    def test_all_players_must_match(self):
+        trace = "NET,tick,1000,1100,1,1,1,0,1,3,7,9,10,1\n"
+        data = netbench.read_trace(trace)
+        netbench.check_peers([data, data, data], 1, 1)
+        other = netbench.read_trace(trace.replace(",7,9,", ",7,8,"))
+        with self.assertRaisesRegex(ValueError, "diverged"):
+            netbench.check_peers([data, data, other], 1, 1)
+
+    def test_deadlines_and_actual_settings(self):
+        data = netbench.read_trace("""NET,settings,1,0,28
+NET,tick,0,100,1,1,2,1,1,2,7,9,10,1
+NET,deadline,1,-17,0,35
+NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+NET,deadline,2,8,2,35
+NET,tick,66000,67000,3,3,2,1,1,2,7,9,10,1
+""")
+        self.assertEqual(data.settings, (1, 0, 28))
+        timeline = []
+        stats = netbench.summarize(data, 1, 3, timeline)
+        self.assertEqual(stats["late_controls"], 1)
+        self.assertEqual(stats["resume_p95_ms"], 2)
+        self.assertEqual(timeline[0].ready_ms, -17)
+        self.assertEqual(timeline[1].ready_ms, 8)
+        self.assertEqual(timeline[1].gap_ms, 38)
+        self.assertEqual(timeline[1].work_ms, 1)
+        self.assertEqual(timeline[0].draw_gap_ms, 28.9)
+        self.assertEqual(stats["work_p95_ms"], 1)
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            netbench.write_report(out, {"scenario": "</script>"}, {"Host": timeline})
+            html = (out / "report.html").read_text()
+            self.assertNotIn('"</script>"', html)
+            self.assertIn('gap_ms', html)
+            self.assertEqual(len((out / "timeline.csv").read_text().splitlines()), 3)
+
+    def test_keyboard_latency_starts_when_sdl_event_is_queued(self):
+        trace = """NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,key,12000,1,0,2
+NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+NET,exec,84000,2,0,2
+NET,tick,84000,85000,3,2,2,1,1,2,7,9,10,1
+"""
+        stats = netbench.summarize(netbench.read_trace(trace), 1, 3)
+        self.assertEqual(stats["input_p95_ms"], 72)
+
+    def test_waits_are_not_frames_or_inputs(self):
+        # One repeated frame across an 18ms wait. A 28,46,28 sequence is
+        # 29.4 updates/sec even though the game loop ran a fourth time.
+        trace = """NET,tick,0,1000,1,1,1,0,1,2,7,9,10,1
+NET,input,17000,1,0,1
+NET,tick,28000,29000,2,2,1,0,1,2,7,9,10,1
+NET,tick,56000,57000,2,2,1,0,1,2,7,9,10,1
+NET,exec,74000,2,0,1
+NET,tick,74000,75000,3,2,1,0,1,2,7,9,10,1
+NET,tick,102000,103000,4,3,1,0,1,2,7,9,10,1
+"""
+        data = netbench.read_trace(trace)
+        stats = netbench.summarize(data, 1, 4)
+        self.assertEqual(stats["p99_ms"], 46)
+        self.assertEqual(stats["waits"], 1)
+        self.assertEqual(stats["hitches"], 1)
+        self.assertEqual(stats["input_p95_ms"], 57)
+        self.assertAlmostEqual(stats["fps"], 29.41, places=2)
+
+    def test_no_success_from_disconnected_or_desynced_clients(self):
+        trace = "NET,tick,1000,1100,1,1,1,0,1,2,7,9,10,1\n"
+        data = netbench.read_trace(trace)
+        different = netbench.read_trace(trace.replace(",7,9,", ",8,9,"))
+        with self.assertRaisesRegex(ValueError, "diverged"):
+            netbench.check_peers([data, different], 1, 1)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            netbench.check_peers([data, data], 1, 2)
+        with self.assertRaisesRegex(ValueError, "Synchronization loss"):
+            netbench.read_trace(trace + "[critical] FATAL ERROR: Network: Synchronization loss!")
+
+    def test_single_player_is_not_a_valid_network_run(self):
+        trace = "NET,tick,1000,1100,1,1,1,0,1,1,7,9,10,1\n"
+        data = netbench.read_trace(trace)
+        with self.assertRaisesRegex(ValueError, "2 players"):
+            netbench.check_peers([data, data], 1, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

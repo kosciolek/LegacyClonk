@@ -22,6 +22,7 @@
 #include <C4Network2.h>
 #include <C4Network2IO.h>
 #include <C4Network2Stats.h>
+#include <C4NetworkTest.h>
 #include <C4GameLobby.h> // fullscreen network lobby
 
 #include <algorithm>
@@ -279,6 +280,13 @@ bool C4Network2Client::AddAddr(const C4Network2Address &addr, bool fAnnounce, bo
 
 void C4Network2Client::AddLocalAddrs(const std::uint16_t iPortTCP, const std::uint16_t iPortUDP)
 {
+	if (C4NetworkTest::RelayPort)
+	{
+		// Both peers must use the relay even after exchanging addresses.
+		AddAddr(C4Network2Address({C4NetIO::addr_t::Loopback, C4NetworkTest::RelayPort}, P_UDP), false);
+		return;
+	}
+
 	C4NetIO::addr_t addr{C4Network2HostAddress::AnyIPv4};
 
 	if (iPortTCP != 0)

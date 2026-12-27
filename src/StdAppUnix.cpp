@@ -297,13 +297,6 @@ void CStdApp::NextTick(bool)
 	DoNotDelay = true;
 }
 
-void CStdApp::Run()
-{
-	while (HandleMessage(StdSync::Infinite, true) != HR_Failure)
-	{
-	}
-}
-
 void CStdApp::ResetTimer(const unsigned int d)
 {
 	Delay = d * 1000;
@@ -328,7 +321,7 @@ C4AppHandleResult CStdApp::HandleMessage(const unsigned int timeout, const bool 
 
 		// Check if the given timeout comes first
 		// (don't call Execute then, because it assumes it has been called because of a timer event!)
-		if (timeout != StdSync::Infinite && timeout * 1000 < tv.tv_usec)
+		if (timeout != StdSync::Infinite && tv.tv_usec > 0 && timeout * 1000 < tv.tv_usec)
 		{
 			tv.tv_usec = timeout * 1000;
 			doExecute = false;
@@ -352,12 +345,23 @@ C4AppHandleResult CStdApp::HandleMessage(const unsigned int timeout, const bool 
 		HandleXMessage();
 	}
 #elif defined(USE_SDL_MAINLOOP)
-	SDL_Event event;
-	while (SDL_PollEvent(&event))
+	const auto pollEvents = [this]
 	{
-		HandleSDLEvent(event);
-	}
+		SDL_Event event;
+		while (SDL_PollEvent(&event)) HandleSDLEvent(event);
+	};
+	pollEvents();
 #endif
+
+	const auto executeTimer = [&]
+	{
+#ifdef USE_SDL_MAINLOOP
+		// SDL input does not wake the socket poll. Include keys that arrived
+		// during the wait in this tick's controls before they are sent.
+		if (tv.tv_usec >= 1000) pollEvents();
+#endif
+		if (!fQuitMsgReceived) Execute();
+	};
 
 #ifdef WITH_GLIB
 	const auto tvTimeout = static_cast<unsigned int>(tv.tv_sec * 1000 + tv.tv_usec / 1000);
@@ -390,7 +394,7 @@ C4AppHandleResult CStdApp::HandleMessage(const unsigned int timeout, const bool 
 
 	if (timeoutElapsed && doExecute)
 	{
-		Execute();
+		executeTimer();
 	}
 
 	while (g_main_context_pending(g_main_loop_get_context(loop)))
@@ -425,7 +429,7 @@ C4AppHandleResult CStdApp::HandleMessage(const unsigned int timeout, const bool 
 	case 0:
 		if (doExecute)
 		{
-			Execute();
+			executeTimer();
 			return HR_Timer;
 		}
 

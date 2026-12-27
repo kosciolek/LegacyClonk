@@ -17,6 +17,7 @@
 
 /* A wrapper class to OS dependent event and window interfaces, SDL version */
 
+#include "C4Config.h"
 #include "C4Shape.h"
 #include <Standard.h>
 #include <StdWindow.h>
@@ -59,7 +60,11 @@ bool CStdWindow::Init(CStdApp *const app, const char *const title, const C4Rect 
 	displayMode = DisplayMode::Window;
 	this->app = app;
 
-	sdlWindow = SDL_CreateWindow(title, bounds.x, bounds.y, width, height, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+	// The no-graphics renderer also works with SDL's headless dummy driver.
+	const auto flags = Config.Graphics.Engine == GFXENGN_NOGFX
+		? SDL_WINDOW_HIDDEN
+		: SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+	sdlWindow = SDL_CreateWindow(title, bounds.x, bounds.y, width, height, flags);
 	ThrowIfFailed("SDL_CreateWindow", !sdlWindow);
 
 	return true;

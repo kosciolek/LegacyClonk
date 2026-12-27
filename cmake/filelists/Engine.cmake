@@ -31,10 +31,12 @@ src/C4Console.h
 src/C4Constants.h
 src/C4Control.cpp
 src/C4Control.h
+src/C4ControlTiming.h
 src/C4Coroutine.h
 src/C4Cooldown.h
 src/C4CurlSystem.cpp
 src/C4CurlSystem.h
+src/C4DatagramTiming.h
 src/C4Def.cpp
 src/C4Def.h
 src/C4DefGraphics.cpp
@@ -197,6 +199,9 @@ src/C4Network2Res.h
 src/C4Network2ResDlg.cpp
 src/C4Network2Stats.cpp
 src/C4Network2Stats.h
+src/C4NetworkFrameStats.h
+src/C4NetworkTest.cpp
+src/C4NetworkTest.h
 src/C4Network2UPnP.h
 src/C4NumberParsing.h
 src/C4Object.cpp
@@ -232,6 +237,7 @@ src/C4PlayerInfoListBox.cpp
 src/C4PlayerInfoListBox.h
 src/C4PlayerList.cpp
 src/C4PlayerList.h
+src/C4Presentation.h
 src/C4PropertyDlg.cpp
 src/C4PropertyDlg.h
 src/C4PuncherPacket.cpp

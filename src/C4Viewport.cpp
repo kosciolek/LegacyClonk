@@ -1122,12 +1122,12 @@ void C4Viewport::BlitOutput()
 	if (pWindow) Application.DDraw->PageFlip();
 }
 
-void C4Viewport::Execute()
+void C4Viewport::Execute(C4RenderPhase phase)
 {
 	// Update regions
 	static int32_t RegionUpdate = 0;
 	SetRegions = nullptr;
-	RegionUpdate++;
+	if (phase != C4RenderPhase::Final) ++RegionUpdate;
 	if (RegionUpdate >= 5)
 	{
 		RegionUpdate = 0;
@@ -1135,8 +1135,9 @@ void C4Viewport::Execute()
 		Regions.SetAdjust(-OutX, -OutY);
 		SetRegions = &Regions;
 	}
-	// Adjust position
-	AdjustPosition();
+	// Advance camera smoothing once per simulation tick.
+	const int oldX = ViewX, oldY = ViewY;
+	if (phase != C4RenderPhase::Final) AdjustPosition();
 #ifndef USE_CONSOLE
 	// select rendering context
 	if (pCtx) if (!pCtx->Select()) return;
@@ -1144,6 +1145,12 @@ void C4Viewport::Execute()
 	// Current graphics output
 	C4FacetEx cgo;
 	cgo.Set(Application.DDraw->lpBack, DrawX, DrawY, ViewWdt, ViewHgt, ViewX, ViewY);
+	if (phase == C4RenderPhase::Midpoint)
+	{
+		cgo.Interpolate = true;
+		cgo.TargetX = C4PresentationClock::CameraPosition(oldX, ViewX, GBackWdt - ViewWdt);
+		cgo.TargetY = C4PresentationClock::CameraPosition(oldY, ViewY, GBackHgt - ViewHgt);
+	}
 	// Draw
 	Draw(cgo, true);
 	// Blit output

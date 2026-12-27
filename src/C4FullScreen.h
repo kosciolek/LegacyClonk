@@ -19,6 +19,7 @@
 #pragma once
 
 #include "C4MainMenu.h"
+#include "C4Presentation.h"
 #include <StdWindow.h>
 
 #include "C4Game.h"
@@ -31,7 +32,7 @@ public:
 public:
 	C4FullScreen();
 	~C4FullScreen();
-	void Execute();
+	void Execute(C4RenderPhase phase);
 	bool ViewportCheck();
 	void Sec1Timer() override { Game.Sec1Timer(); Application.DoSec1Timers(); }
 	bool ShowAbortDlg(); // show game abort dialog (Escape pressed)

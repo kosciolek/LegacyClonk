@@ -23,6 +23,7 @@
 #include <C4Group.h>
 #include "C4Log.h"
 #include <C4MusicSystem.h>
+#include "C4Presentation.h"
 #include <C4SoundSystem.h>
 #include <C4Components.h>
 #include <C4InteractiveThread.h>
@@ -81,6 +82,7 @@ class C4Application : public CStdApp
 private:
 	// if set, this mission will be launched next
 	StdStrBuf NextMission;
+	C4PresentationClock presentation;
 
 public:
 	C4Application();
@@ -118,6 +120,7 @@ public:
 	virtual int32_t &ScreenHeight() override { return Config.Graphics.ResY; }
 	virtual float GetScale() override { return Config.Graphics.Scale / 100.0f; }
 	void Clear() override;
+	void Run();
 	void Execute() override;
 	// System.c4g helper funcs
 	bool OpenSystemGroup() { return SystemGroup.IsOpen() || SystemGroup.Open(C4CFN_System); }

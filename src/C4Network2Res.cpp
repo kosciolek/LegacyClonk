@@ -1000,6 +1000,7 @@ bool C4Network2Res::DoLoad()
 
 bool C4Network2Res::NeedsDiscover()
 {
+	if (!fLoading) return false;
 	// set timeout, if this is the first discover
 	if (!iDiscoverStartTime)
 		iDiscoverStartTime = time(nullptr);
@@ -1564,6 +1565,7 @@ void C4Network2ResList::Clear()
 	}
 	iClientID = C4ClientIDUnknown;
 	iLastDiscover = iLastStatus = 0;
+	progressRequested = false;
 
 	// Make sure the logger is not reset as OnShareFree() and
 	// C4GameRes::~C4GameRes() will destroy the C4Network2Res objects
@@ -1668,8 +1670,10 @@ void C4Network2ResList::OnTimer()
 	// discovery time?
 	if (!iLastDiscover || difftime(time(nullptr), iLastDiscover) >= C4NetResDiscoverInterval)
 	{
-		// needed?
-		bool fSendDiscover = false;
+		// A discovery asks every peer for every resource over the same
+		// ordered channel as controls. Poll only for actual downloads or
+		// while the UI is requesting progress. Changes are still pushed.
+		bool fSendDiscover = progressRequested.exchange(false);
 		for (C4Network2Res *pRes = pFirst; pRes; pRes = pRes->pNext)
 			if (!pRes->isRemoved())
 				fSendDiscover |= pRes->NeedsDiscover();
@@ -1832,6 +1836,7 @@ bool C4Network2ResList::FindTempResFileName(const char *szFilename, char *pTarge
 
 int32_t C4Network2ResList::GetClientProgress(int32_t clientID)
 {
+	progressRequested = true;
 	int32_t sumPresentChunkCnt = 0, sumChunkCnt = 0;
 	CStdLock ResListLock(&ResListCSec);
 	for (C4Network2Res *res = pFirst; res; res = res->pNext)

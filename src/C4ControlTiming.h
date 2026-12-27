@@ -1,0 +1,134 @@
+/*
+ * LegacyClonk
+ *
+ * Distributed under the terms of the ISC license; see accompanying file
+ * "COPYING" for details.
+ */
+
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+
+// A decentralized tick waits for every active peer. Include only real
+// connections. A tunneled control is forwarded via the host.
+struct C4ControlPaths
+{
+	int slowestPing{-1}, hostPing{-1};
+	bool tunneled{false};
+
+	void Add(int ping) { slowestPing = std::max(slowestPing, ping); }
+	int Transit(bool centralClient) const
+	{
+		if (centralClient) return hostPing;
+		const int direct = slowestPing < 0 ? -1 : slowestPing / 2 + slowestPing % 2;
+		return tunneled ? std::max(direct, hostPing) : direct;
+	}
+};
+
+// Local input scheduling only. All peers still execute the entire, ordered
+// control for a tick. The clock never enters the deterministic simulation.
+class C4ControlTiming
+{
+public:
+	static constexpr int MaxPreSend = 15;
+	static constexpr int OverflowLimit = 3;
+
+	int PreSend() const { return preSend; }
+	int AverageUs() const { return std::max(0, averageUs); }
+
+	bool Overflow(int readyAhead, int controlRate) const
+	{
+		return readyAhead >= OverflowLimit && readyAhead > preSend / controlRate;
+	}
+
+	void Update(int transitMs, std::uint32_t readyAt, bool late, int frameMs, int controlRate, int targetFPS = 0)
+	{
+		const int intervalMs = frameMs * controlRate;
+		// Prime immediately, then smooth over roughly two seconds of game
+		// time. A missing ping (-1) and a valid zero-ms LAN reply differ.
+		if (transitMs >= 0)
+		{
+			const int sample = std::min(transitMs, 15000) * 1000;
+			if (averageUs < 0)
+				averageUs = sample;
+			else
+			{
+				// A pong stuck behind a lost packet can be hundreds of ms
+				// late. Limit how far one such sample can push the estimate.
+				const int delta = std::min(sample - averageUs, frameMs * 1000);
+				const int smoothingMs = delta < -frameMs * 1000 ? 500 : 2000;
+				averageUs += static_cast<int>(std::int64_t{delta} * intervalMs / (smoothingMs + intervalMs));
+			}
+		}
+
+		// Estimate jitter from controls (far more frequent than pings).
+		// Bound a single disruption's influence, including retransmissions.
+		bool pairedStalls = false;
+		if (lastInterval == intervalMs)
+		{
+			const auto spacing = readyAt - lastReady;
+			const auto error = std::abs(std::int64_t{spacing} - intervalMs);
+			jitterUs += (static_cast<int>(std::min<std::int64_t>(error, frameMs)) * 1000 - jitterUs) / 16;
+			// A long pause often holds up the ping on the very same stream.
+			// Require more evidence before treating this as a route change.
+			const int penalty = error > 3 * frameMs ? 1 : 5;
+			missScore = std::clamp(missScore + (late ? penalty : -1), 0, 20);
+			// A step up in transit time can make several controls arrive
+			// more than one frame late before the next ping comes back.
+			if (late && spacing > static_cast<std::uint32_t>(intervalMs + frameMs) && error <= 3 * frameMs)
+			{
+				pairedStalls = stallMemoryMs > 0;
+				stallMemoryMs = pairedStalls ? 0 : 350;
+			}
+			else
+				stallMemoryMs = std::max(0, stallMemoryMs - intervalMs);
+		}
+		else
+			missScore = jitterUs = stallMemoryMs = 0;
+		lastReady = readyAt;
+		lastInterval = intervalMs;
+
+		// If deadlines and ping agree on a step change in the route, we
+		// can move faster than the normal smoothing allows.
+		if (missScore >= 10 && transitMs > AverageUs() / 1000 + frameMs)
+		{
+			averageUs = std::min(std::min(transitMs, 15000) * 1000, AverageUs() + 2 * frameMs * 1000);
+			missScore = 0;
+			pairedStalls = false;
+		}
+
+		// A repeated miss may also mean an asymmetric route or a phase
+		// difference between the games. Keep a single extra frame for
+		// small misses, two for repeated stalls, without adding jitter twice.
+		const int frameUs = targetFPS > 0 ? std::max(1, 1000000 / targetFPS) : frameMs * 1000;
+		const int correction = pairedStalls ? 2 * frameUs : missScore >= 10 ? frameUs : 2000;
+		const int marginUs = std::max(jitterUs - 1000, correction);
+		const int budgetUs = AverageUs() + marginUs;
+		const int target = std::clamp((budgetUs + frameUs - 1) / frameUs, 1, MaxPreSend);
+		if (target > preSend)
+		{
+			preSend = target;
+			missScore = stableMs = 0;
+		}
+		else if (target < preSend && !late && budgetUs + 2000 <= (preSend - 1) * frameUs)
+		{
+			// Dropping a frame delays the next send. Shed excess quickly,
+			// but require sustained room before removing the final cushion.
+			stableMs += intervalMs;
+			if (stableMs >= (preSend > target + 1 ? 300 : 4000))
+			{
+				--preSend;
+				stableMs = 0;
+			}
+		}
+		else
+			stableMs = 0;
+	}
+
+private:
+	int preSend{1}, averageUs{-1}, jitterUs{0};
+	int lastInterval{0}, missScore{0}, stableMs{0}, stallMemoryMs{0};
+	std::uint32_t lastReady{0};
+};

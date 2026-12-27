@@ -235,6 +235,7 @@ void C4Object::DoMovement()
 
 	// Reset motion for this frame
 	motion_x = motion_y = 0;
+	lastMotionFrame = Game.FrameCounter;
 
 	// Restrictions
 	if (Def->NoHorizontalMove) xdir = 0;

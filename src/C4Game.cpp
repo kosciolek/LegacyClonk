@@ -1848,10 +1848,12 @@ void C4Game::DrawCursors(C4FacetEx &cgo, int32_t iPlayer)
 				if (pPlr->Cursor)
 				{
 					cursor = pPlr->Cursor;
-					if (Inside<int32_t>(cursor->x - fctCursor.Wdt / 2 - cgo.TargetX, 1 - fctCursor.Wdt, cgo.Wdt) && Inside<int32_t>(cursor->y - cursor->Def->Shape.Hgt / 2 - fctCursor.Hgt - cgo.TargetY, 1 - fctCursor.Hgt, cgo.Hgt))
+					const auto [dx, dy] = cursor->GetDrawOffset(cgo);
+					const int32_t cx = cursor->x + dx - cgo.TargetX, cy = cursor->y + dy - cgo.TargetY;
+					if (Inside<int32_t>(cx - fctCursor.Wdt / 2, 1 - fctCursor.Wdt, cgo.Wdt) && Inside<int32_t>(cy - cursor->Def->Shape.Hgt / 2 - fctCursor.Hgt, 1 - fctCursor.Hgt, cgo.Hgt))
 					{
-						int32_t cox = cgo.X + cursor->x - cgo.TargetX;
-						int32_t coy = cgo.Y + cursor->y - cgo.TargetY;
+						int32_t cox = cgo.X + cx;
+						int32_t coy = cgo.Y + cy;
 						int32_t cphase = (cursor->Contained ? 1 : 0);
 						fctCursor.DrawT(cgo.Surface, static_cast<int>(cox * scale) - fctCursor.Wdt / 2, static_cast<int>(coy * scale) - cursor->Def->Shape.Hgt / 2 - fctCursor.Hgt, cphase, 0, &transform, true);
 						if (cursor->Info)

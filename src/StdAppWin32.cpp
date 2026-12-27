@@ -55,13 +55,6 @@ void CStdApp::Clear()
 	CloseCriticalTimer();
 }
 
-void CStdApp::Run()
-{
-	// Main message loop
-	while (true)
-		if (HandleMessage(INFINITE, true) == HR_Failure) return;
-}
-
 void CStdApp::Quit()
 {
 	PostQuitMessage(0);

@@ -17,6 +17,8 @@
 /* That which fills the world with life */
 
 #include <C4Object.h>
+#include <C4NetworkTest.h>
+#include <C4Presentation.h>
 #include <C4Version.h>
 
 #include <C4ObjectInfo.h>
@@ -87,6 +89,7 @@ void C4Object::Default()
 	Category = 0;
 	x = y = r = 0;
 	motion_x = motion_y = 0;
+	lastMotionFrame = -1;
 	NoCollectDelay = 0;
 	Base = NO_OWNER;
 	Con = 0;
@@ -2275,6 +2278,10 @@ void C4Object::Draw(C4FacetEx &cgo, int32_t iByPlayer, DrawMode eDrawMode)
 			}
 		}
 	}
+
+	if (C4NetworkTest::RelayPort && !eDrawMode && !Contained && !(Category & (C4D_Parallax | C4D_StaticBack)))
+		C4NetworkTest::OnObjectDraw(Number, cox - Shape.x + cgo.TargetX, coy - Shape.y + cgo.TargetY,
+			cotx != cgo.TargetX || coty != cgo.TargetY);
 
 	// ensure correct color is set
 	if (GetGraphics()->BitmapClr) GetGraphics()->BitmapClr->SetClr(Color);
@@ -5810,6 +5817,25 @@ void C4Object::DirectComContents(C4Object *pTarget, bool fDoCalls)
 	}
 	// Done
 	return;
+}
+
+std::pair<int, int> C4Object::GetDrawOffset(const C4FacetEx &viewport) const
+{
+	if (!viewport.Interpolate || Contained || (Category & (C4D_StaticBack | C4D_Parallax))) return {};
+	// DoMovement records actual pixel displacement including contact
+	// corrections. Only move the drawing origin, never the object.
+	return C4PresentationClock::MotionOffset(motion_x, motion_y, lastMotionFrame, Game.FrameCounter);
+}
+
+void C4Object::TargetPos(int32_t &riTx, int32_t &riTy, const C4FacetEx &viewport)
+{
+	if (Category & C4D_Parallax) ApplyParallaxity(riTx, riTy, viewport);
+	else if (viewport.Interpolate)
+	{
+		const auto [dx, dy] = GetDrawOffset(viewport);
+		riTx -= dx;
+		riTy -= dy;
+	}
 }
 
 void C4Object::ApplyParallaxity(int32_t &riTx, int32_t &riTy, const C4Facet &fctViewport)

@@ -237,13 +237,13 @@ protected:
 	bool fAutoAccept; // auto accepted by thread?
 	bool fBroadcastTarget; // broadcast target?
 	time_t iTimestamp; // timestamp of last status change
-	int iPingTime; // ping
+	std::atomic<int> iPingTime; // published by the network thread
 	unsigned long iLastPing; // if > iLastPong, it's the first ping that hasn't been answered yet
 	unsigned long iLastPong; // last pong received
 	C4ClientCore CCore; // client core (>= CS_HalfAccepted)
 	CStdCSec CCoreCSec;
 	int iIRate, iORate; // input/output rates (by C4NetIO, in b/s)
-	int iPacketLoss; // lost packets (in the last seconds)
+	std::atomic<int> iPacketLoss{0}; // UDP fragments requested in the last statistics interval, including retries
 	StdStrBuf Password; // password to use for connect
 	bool fConnSent; // initial connection packet send
 	bool fPostMortemSent; // post mortem send

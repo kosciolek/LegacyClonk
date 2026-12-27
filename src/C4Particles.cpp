@@ -747,8 +747,9 @@ void fxStdDraw(C4Particle *pPrt, C4FacetEx &cgo, C4Object *pTarget)
 	// relative position & movement
 	if (pPrt->pDef->Attach && pTarget != nullptr)
 	{
-		dx += pTarget->x;
-		dy += pTarget->y;
+		const auto [offsetX, offsetY] = pTarget->GetDrawOffset(cgo);
+		dx += pTarget->x + offsetX;
+		dy += pTarget->y + offsetY;
 		dxdir += fixtof(pTarget->xdir);
 		dydir += fixtof(pTarget->ydir);
 	}

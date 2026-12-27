@@ -1,0 +1,643 @@
+#!/usr/bin/env python3
+"""Run real multiplayer games through a seeded, IPv6 loopback-only UDP relay."""
+
+import argparse
+import bisect
+import collections
+import contextlib
+import csv
+import dataclasses
+import heapq
+import http.client
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import random
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Optional
+
+ROOT = Path(__file__).resolve().parents[2]
+LOOPBACK = "::1"
+ROLES = ("Host", "Client", "Client2", "Client3")
+TIMED_FAULTS = ("recovery", "stale", "burst", "step")
+# One-way delay, uniform +/- jitter (ms), probability of dropping a datagram.
+PROFILES = {
+    "lan": (0, 0, 0),
+    "wan": (35, 7, 0),
+    "asymmetric": (35, 5, 0),
+    "jitter": (48, 20, 0),
+    "loss": (35, 7, 0.02),
+    "reorder": (35, 7, 0),
+    "recovery": (35, 7, 0),
+    "stale": (35, 7, 0),
+    "burst": (35, 7, 0),
+    "step": (35, 7, 0),
+    "distant": (95, 18, 0),
+}
+
+
+def route_profile(profile, a, b):
+    if profile == "mixed":
+        return "wan" if 1 in (a, b) else "lan"
+    if profile in TIMED_FAULTS and (a, b) != (0, 1):
+        return "wan"
+    return profile
+
+
+def requests(data):
+    # C4NetIOUDP::CheckPacketHdr is packed and uses native byte order.
+    if len(data) >= 21 and data[0] == 5:
+        ack, _, count, _ = struct.unpack_from("=4I", data, 5)
+        if 21 + 4 * count <= len(data):
+            return ack, struct.unpack_from(f"={count}I", data, 21)
+    return 0, ()
+
+
+def fault_control(warmup, rate):
+    # Control 1 covers frame 0. Keep even a full 15-frame send window
+    # clear of the warmup interval.
+    return math.ceil((warmup + 16) / rate) + 1
+
+
+class Link:
+    def __init__(self, profile, seed, trigger=55):
+        self.profile = profile
+        self.trigger = trigger
+        self.delay, self.jitter, self.loss = PROFILES[profile]
+        self.rng = random.Random(seed)
+        self.dropped = self.controls = self.repeated = self.bytes = 0
+        self.seen = set()
+        self.missing = None
+        self.impaired_request = False
+        self.burst_end = 0
+        self.types = collections.Counter()
+
+    def delay_ms(self, data, from_host, now=0):
+        self.bytes += len(data)
+        if len(data) >= 14 and data[0] == 4:
+            nr, start = struct.unpack_from("=II", data, 1)
+            if (from_host, nr) in self.seen:
+                self.repeated += 1
+            elif start == nr:
+                self.types[hex(data[13])] += 1
+                if from_host and data[13] == 0x40:  # PID_Control
+                    self.controls += 1
+                    if self.profile in ("recovery", "stale") and self.controls == self.trigger:
+                        self.missing = nr
+                    if self.profile == "burst" and self.controls >= self.trigger and (self.controls - self.trigger) % 32 == 0:
+                        self.burst_end = now + .006
+            self.seen.add((from_host, nr))
+            if from_host and nr == self.missing and not self.impaired_request:
+                self.dropped += 1
+                return None
+        if self.missing is not None and not from_host and not self.impaired_request:
+            if self.missing in requests(data)[1]:
+                self.impaired_request = True
+                if self.profile == "stale":
+                    return 1500
+                self.dropped += 1
+                return None
+        if (from_host and now < self.burst_end) or self.rng.random() < self.loss:
+            self.dropped += 1
+            return None
+        if self.profile == "step" and self.trigger <= self.controls < self.trigger + 100:
+            return 95 + self.rng.uniform(-18, 18)
+        delay = self.delay
+        if self.profile == "asymmetric":
+            delay += 25 if from_host else -25
+        return delay + self.rng.uniform(-self.jitter, self.jitter)
+
+    def validate(self, measured_controls=None):
+        if self.profile in TIMED_FAULTS and measured_controls is not None:
+            end = self.trigger + (100 if self.profile == "step" else 0)
+            if end > measured_controls:
+                raise ValueError("the fault falls outside the measured frames, try more frames")
+        if self.profile in ("recovery", "stale") and not self.impaired_request:
+            raise ValueError("did not observe the selected repair request, try more frames")
+        if self.profile == "burst" and not self.dropped:
+            raise ValueError("no burst triggered, try more frames")
+        if self.profile == "step" and self.controls < self.trigger + 100:
+            raise ValueError("did not complete the route change, try more frames")
+
+
+class Tick(collections.namedtuple("Tick", "start end frame control lead ready active players rng objects crew drawn")):
+    def state(self):
+        return self.control, self.players, self.rng, self.objects, self.crew
+
+
+@dataclasses.dataclass
+class Trace:
+    ticks: list
+    inputs: list
+    executed: list
+    settings: tuple = ()
+    deadlines: list = dataclasses.field(default_factory=list)
+    presents: list = dataclasses.field(default_factory=list)
+    states: dict = dataclasses.field(default_factory=dict)
+    requested_fragments: int = 0
+
+
+def read_trace(text):
+    trace = Trace([], [], [])
+    lengths = dict(tick=len(Tick._fields), input=4, key=4, exec=4, settings=3, deadline=4, present=4,
+                   state=6, repair=1)
+    for line in text.splitlines():
+        if "FATAL ERROR" in line or "Synchronization loss" in line:
+            raise ValueError(line)
+        if not line.startswith("NET,"):
+            continue
+        _, event, *fields = line.split(",")
+        if event in lengths and len(fields) != lengths[event] and not (event == "present" and len(fields) == 5):
+            raise ValueError(f"malformed {event} record: {line}")
+        values = tuple(map(int, fields))
+        if event == "tick":
+            trace.ticks.append(Tick(*values))
+        elif event in ("input", "key"):
+            trace.inputs.append(values)
+        elif event == "exec":
+            trace.executed.append(values)
+        elif event == "settings":
+            trace.settings = values
+        elif event == "deadline":
+            trace.deadlines.append(values)
+        elif event == "present":
+            # Older traces have draw timestamps but no object displacement.
+            trace.presents.append(values if len(values) == 5 else (*values, None))
+        elif event == "state":
+            trace.states[values[0]] = values[1:]
+        elif event == "repair":
+            trace.requested_fragments += values[0]
+    return trace
+
+
+def check_inputs(trace, first, last):
+    # A failed SDL timer would otherwise silently remove a latency sample.
+    frames = [frame for _, frame, _, _ in trace.inputs if first <= frame < last]
+    if frames != list(range(first + (-first % 11), last, 11)):
+        raise ValueError("missing or duplicate scheduled local input")
+
+
+def check_peers(traces, first, last):
+    peers = [{t.frame: t for t in trace.ticks} for trace in traces]
+    has_states = any(trace.states for trace in traces)
+    for frame in range(first, last + 1):
+        for i, peer in enumerate(peers):
+            tick = peer.get(frame)
+            if tick is None:
+                raise ValueError(f"{ROLES[i]} missing simulation frame {frame}")
+            if tick.players != len(peers) or not tick.active:
+                raise ValueError(f"expected {len(peers)} players with active controls at frame {frame}")
+            if tick.state() != peers[0][frame].state():
+                raise ValueError(f"{ROLES[i]} state diverged at {frame}: "
+                                 f"{tick.state()} vs {peers[0][frame].state()}")
+            if has_states:
+                state = traces[i].states.get(frame)
+                if state is None:
+                    raise ValueError(f"{ROLES[i]} missing state for frame {frame}")
+                if state != traces[0].states[frame]:
+                    raise ValueError(f"{ROLES[i]} state diverged at {frame}: {state} vs {traces[0].states[frame]}")
+
+    def commands(trace):
+        return [v[1:] for v in trace.executed if first <= v[1] < last]
+    expected = commands(traces[0])
+    for i, trace in enumerate(traces[1:], 1):
+        if commands(trace) != expected:
+            raise ValueError(f"{ROLES[i]} executed controls diverged")
+
+
+def percentile(samples, q):
+    return round(sorted(samples)[math.ceil(len(samples) * q) - 1], 2) if samples else None
+
+
+@dataclasses.dataclass
+class Sample:
+    frame: int
+    gap_ms: float
+    work_ms: float
+    lead: int
+    waits: int
+    input_ms: Optional[float] = None
+    draw_gap_ms: Optional[float] = None
+    ready_ms: Optional[int] = None
+    resume_ms: Optional[int] = None
+    transit_ms: Optional[int] = None
+    longest_present_ms: Optional[float] = None
+    max_motion_px: Optional[int] = None
+    interpolated_objects: int = 0
+    input_draw_ms: Optional[float] = None
+    input_full_draw_ms: Optional[float] = None
+
+
+def summarize(trace, first, last, timeline=None):
+    frames, waits = [], collections.Counter()
+    for t in trace.ticks:
+        if not first <= t.frame <= last:
+            continue
+        if frames and frames[-1].frame == t.frame:
+            if t.frame < last:
+                waits[t.frame] += 1
+        else:
+            frames.append(t)
+    if len(frames) < 2:
+        raise ValueError("too few frames to measure")
+    # Row n covers the interval after reaching n through advancing to n+1.
+    # Repeated attempts to advance do not count as simulation frames.
+    samples = {a.frame: Sample(a.frame, (b.start - a.start) / 1000, (b.end - b.start) / 1000,
+                               a.lead, waits[a.frame]) for a, b in zip(frames, frames[1:])}
+    draws = [f for f in frames if f.drawn]
+    for a, b in zip(draws, draws[1:]):
+        samples[b.frame - 1].draw_gap_ms = (b.end - a.end) / 1000
+    presents = [p for p in trace.presents if first <= p[1] <= last]
+    present_gaps, movements = [], []
+    for (start, frame, _, blended, _), (end, _, _, _, motion) in zip(presents, presents[1:]):
+        if frame >= last:
+            break
+        gap = (end - start) / 1000
+        present_gaps.append(gap)
+        row = samples[frame]
+        row.longest_present_ms = max(row.longest_present_ms or 0, gap)
+        row.interpolated_objects += blended
+        if motion is not None:
+            row.max_motion_px = max(row.max_motion_px or 0, motion)
+            movements.append(motion)
+    for frame, offset, resume, transit in trace.deadlines:
+        if first <= frame < last:
+            samples[frame].ready_ms = offset
+            samples[frame].resume_ms = resume if offset > 0 else None
+            samples[frame].transit_ms = transit if transit >= 0 else None
+    # Match the local player's commands in order. Other players' inputs
+    # appear in the execution log as well.
+    # Include draws beyond the measurement cutoff so late inputs can drain.
+    # Phase 1 draws an intermediate state. Phases 0 and 2 use current positions.
+    draw_times = [p[0] for p in trace.presents]
+    full_draw_times = [p[0] for p in trace.presents if p[2] != 1]
+
+    def draw_after(times, execution, sent):
+        i = bisect.bisect_left(times, execution)
+        return (times[i] - sent) / 1000 if i < len(times) else None
+
+    pending = collections.deque(trace.inputs)
+    for start, frame, player, command in trace.executed:
+        if pending and pending[0][2:] == (player, command):
+            sent, queued, *_ = pending.popleft()
+            if sent > start:
+                raise ValueError("execution predates local input")
+            if first <= queued < last:
+                row = samples[queued]
+                row.input_ms = (start - sent) / 1000
+                row.input_draw_ms = draw_after(draw_times, start, sent)
+                row.input_full_draw_ms = draw_after(full_draw_times, start, sent)
+    if pending and pending[0][1] < last:
+        raise ValueError(f"local input from frame {pending[0][1]} never executed")
+    if timeline is not None:
+        timeline.extend(samples.values())
+    intervals = [s.gap_ms for s in samples.values()]
+    late = [s.resume_ms for s in samples.values() if s.resume_ms is not None]
+    delays = [s.input_ms for s in samples.values() if s.input_ms is not None]
+    draw_delays = [s.input_draw_ms for s in samples.values() if s.input_draw_ms is not None]
+    full_delays = [s.input_full_draw_ms for s in samples.values() if s.input_full_draw_ms is not None]
+    threshold = 1.5 * (trace.settings[2] if trace.settings else 28)
+    return dict(
+        fps=round(len(intervals) * 1000 / sum(intervals), 2),
+        p50_ms=percentile(intervals, .50), p95_ms=percentile(intervals, .95),
+        p99_ms=percentile(intervals, .99), max_ms=round(max(intervals), 2),
+        hitches=sum(d > threshold for d in intervals), waits=len(waits),
+        wait_retries=sum(waits.values()), inputs=len(delays),
+        requested_fragments=trace.requested_fragments,
+        late_controls=len(late), resume_p95_ms=percentile(late, .95),
+        input_p50_ms=percentile(delays, .50), input_p95_ms=percentile(delays, .95),
+        input_draw_p95_ms=percentile(draw_delays, .95), input_full_draw_p95_ms=percentile(full_delays, .95),
+        lead_frames=dict(collections.Counter(s.lead for s in samples.values())),
+        drawn_p99_ms=percentile([s.draw_gap_ms for s in samples.values() if s.draw_gap_ms is not None], .99),
+        present_fps=round(1000 * len(present_gaps) / sum(present_gaps), 2) if present_gaps else None,
+        present_p99_ms=percentile(present_gaps, .99),
+        motion_fps=round(1000 * sum(m > 0 for m in movements) / sum(present_gaps), 2)
+            if movements and len(movements) == len(present_gaps) else None,
+        motion_p95_px=percentile(movements, .95),
+        interpolated_draws=sum(s.interpolated_objects > 0 for s in samples.values()),
+        work_p95_ms=percentile([s.work_ms for s in samples.values()], .95),
+    )
+
+
+def write_report(out, result, timelines):
+    with (out / "timeline.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["peer", *[f.name for f in dataclasses.fields(Sample)]])
+        for role, samples in timelines.items():
+            writer.writerows((role, *dataclasses.astuple(s)) for s in samples)
+    template = Path(__file__).with_name("report.html").read_text()
+    payload = json.dumps([result, timelines], default=vars, separators=(",", ":")).replace("<", "\\u003c")
+    (out / "report.html").write_text(template.replace("__TRACE_DATA__", payload))
+
+
+def reserve(kind):
+    sock = socket.socket(socket.AF_INET6, kind)
+    sock.bind((LOOPBACK, 0))
+    return sock
+
+
+def has_reference(port, relay_port):
+    # The reference is published on a one-second timer after the lobby opens.
+    conn = http.client.HTTPConnection(LOOPBACK, port, timeout=1)
+    try:
+        conn.request("GET", "/")
+        body = conn.getresponse().read()
+        if b"[Reference]" not in body:
+            return False
+        if f'[::1]:{relay_port}'.encode() not in body:
+            raise ValueError("host does not advertise the loopback relay, rebuild the game")
+        return b"State=Lobby" in body
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def launch(role, out, udp_port, ref_port, relay_port, args):
+    folder = out / role
+    folder.mkdir()
+    player = folder / (role + ".c4p")
+    player.mkdir()
+    host = role == "Host"
+    color = (0x0000ff, 0xff0000, 0x00aa00, 0xff8800)[ROLES.index(role)]
+    keys = "Control=0\nAutoStopControl=1\nMouse=0\n" if args.keyboard else ""
+    (player / "Player.txt").write_text(f"[Player]\nName={role}\n[Preferences]\nColorDw={color}\n{keys}")
+    config = folder / "test.cfg"
+    rate = f"ControlRate={args.rate}" if args.rate else ""
+    smooth = "SmoothNetworkMotion=false" if args.no_smoothing or (args.smooth_host and not host) else ""
+    config.write_text(f"""[General]
+LanguageEx="US,DE"
+UserPath="{folder}"
+[Graphics]
+ResolutionX=800
+ResolutionY=600
+Engine={0 if args.render else 3}
+DisplayMode=Window
+{smooth}
+[Sound]
+Sound=false
+Music=false
+MenuMusic=false
+MenuSound=false
+[Network]
+{rate}
+WorkPath="{folder}/Network"
+PortTCP=0
+PortUDP={udp_port}
+PortDiscovery=0
+PortRefServer={ref_port}
+ControlMode={args.mode}
+LocalName="{role}"
+MasterServerSignUp=false
+LeagueServerSignUp=false
+EnableAutomaticUpdate=false
+PuncherAddress=""
+EnableUPnP=false
+""")
+    # Run a few extra frames so inputs at the end of the sample can drain.
+    # Let the client leave first, otherwise it gets a "host left" dialog.
+    stop = args.frames + args.warmup + (40 if host else 32)
+    env = dict(os.environ, LC_NET_TEST=f"{relay_port},{stop}",
+               SDL_AUDIODRIVER="dummy", NO_PROXY="*", no_proxy="*")
+    if args.keyboard:
+        env["LC_NET_TEST_KEYS"] = "sweep" if args.sweep_keys else "1"
+    else:
+        env.pop("LC_NET_TEST_KEYS", None)
+    cmd = ["./run.sh", f"/config:{config}", str(player), "/nosignup", "/noruntimejoin"]
+    if not args.render:
+        env["SDL_VIDEODRIVER"] = "dummy"
+        cmd.append("/console")
+    if host:
+        scenario = args.scenario
+        if scenario == "track":
+            scenario = str(shutil.copytree(Path(__file__).with_name("Track.c4s"), folder / "Track.c4s"))
+        cmd.extend([scenario, "/network", "/lobby:5"])
+    else:
+        cmd.append(f"/join:[{LOOPBACK}]:{ref_port}")
+    with (out / (role + ".log")).open("wb") as stream:
+        return subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
+
+
+def play(args, out, roles, links):
+    # Each player advertises a different relay port. Deliver packets *from*
+    # the sender's relay port, so every engine sees distinct UDP peers.
+    processes = []
+    queue = []
+    received = stale_requests = blocked = 0
+    last_delivery = collections.defaultdict(float)
+    last_ack = collections.defaultdict(int)
+    timeout = time.monotonic() + 30 + .10 * (args.frames + args.warmup)
+    with contextlib.ExitStack() as stack:
+        def sockets():
+            return [stack.enter_context(reserve(socket.SOCK_DGRAM)) for _ in roles]
+
+        relays, games = sockets(), sockets()
+        ports = [s.getsockname()[1] for s in games]
+        relay_ports = [s.getsockname()[1] for s in relays]
+        ref = stack.enter_context(reserve(socket.SOCK_STREAM))
+        ref_port = ref.getsockname()[1]
+        ref.close()
+        try:
+            for i, role in enumerate(roles):
+                games[i].close()
+                processes.append(launch(role, out, ports[i], ref_port, relay_ports[i], args))
+                if i == 0:
+                    while not has_reference(ref_port, relay_ports[i]):
+                        if processes[0].poll() is not None or time.monotonic() > timeout:
+                            raise ValueError("host did not reach lobby")
+                        time.sleep(.025)
+            running = set(range(len(processes)))
+            while running:
+                now = time.monotonic()
+                for i in list(running):
+                    code = processes[i].poll()
+                    if code is None:
+                        continue
+                    running.remove(i)
+                    role = roles[i]
+                    log = (out / (role + ".log")).read_text(errors="replace")
+                    if code or "NET,tick," not in log or "FATAL ERROR" in log:
+                        reason = next((line for line in log.splitlines() if "FATAL ERROR" in line),
+                                      f"exit code {code}" if code else "exited before the first tick")
+                        raise ValueError(f"{role}: {reason}")
+                if not running:
+                    break
+                if now > timeout:
+                    raise ValueError("timed out waiting for the games")
+                while queue and queue[0][0] <= now:
+                    _, _, data, src, dest = heapq.heappop(queue)
+                    # Count real resend requests overtaken by a newer ACK.
+                    ack, asks = requests(data)
+                    stale_requests += sum(nr < last_ack[src, dest] for nr in asks)
+                    last_ack[src, dest] = max(last_ack[src, dest], ack)
+                    relays[src].sendto(data, (LOOPBACK, ports[dest]))
+                wait = min(.05, max(0, queue[0][0] - now)) if queue else .05
+                for relay in select.select(relays, [], [], wait)[0]:
+                    data, (addr, port, *_) = relay.recvfrom(65535)
+                    if addr != LOOPBACK or port not in ports:
+                        continue
+                    src, dest = ports.index(port), relays.index(relay)
+                    if src == dest:
+                        continue
+                    if args.via_host and src and dest:
+                        blocked += 1
+                        continue
+                    received += 1
+                    link = links[min(src, dest), max(src, dest)]
+                    now = time.monotonic()
+                    delay = link.delay_ms(data, src < dest, now)
+                    if delay is None:
+                        continue
+                    due = now + delay / 1000
+                    if link.profile != "reorder" and not (link.profile == "stale" and delay == 1500):
+                        due = max(due, last_delivery[src, dest])
+                        last_delivery[src, dest] = due
+                    heapq.heappush(queue, (due, received, data, src, dest))
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+    return received, stale_requests, blocked
+
+
+def run(args, out):
+    roles = ROLES[:args.players]
+    trigger = fault_control(args.warmup, args.rate or 1)
+    links = {(a, b): Link(route_profile(args.profile, a, b), args.seed + i, trigger)
+             for i, (a, b) in enumerate(itertools.combinations(range(args.players), 2))}
+    received, stale_requests, blocked = play(args, out, roles, links)
+    if args.profile == "stale" and not stale_requests:
+        raise ValueError("the delayed request did not arrive after the ACK, try more frames")
+    types = collections.Counter()
+    routes = {}
+    for (a, b), link in links.items():
+        if a == 0 and not link.controls:
+            raise ValueError(f"no host controls relayed to {roles[b]}")
+        types.update(link.types)
+        routes[f"{roles[a]}-{roles[b]}"] = dict(profile=link.profile, data=len(link.seen),
+                dropped=link.dropped, repeated=link.repeated, bytes=link.bytes)
+    traces = {}
+    for role in roles:
+        log = (out / (role + ".log")).read_text(errors="replace")
+        if args.keyboard and "NET,key," not in log:
+            raise ValueError(f"{role} did not send SDL key events")
+        traces[role] = read_trace(log)
+    first, last = args.warmup, args.frames + args.warmup
+    check_peers(list(traces.values()), first, last)
+    for trace in traces.values():
+        check_inputs(trace, first, last)
+    if args.profile in ("recovery", "stale") and not traces["Client"].requested_fragments:
+        raise ValueError("client did not report the observed repair request")
+    if not traces["Host"].states:
+        raise ValueError("missing object checksums, rebuild the game")
+    if not traces["Host"].settings or len({t.settings for t in traces.values()}) != 1:
+        raise ValueError("missing or inconsistent game settings, rebuild the game")
+    rate, mode, frame_ms = traces["Host"].settings
+    if (args.rate and args.rate != rate) or args.mode != mode:
+        raise ValueError(f"unexpected control rate {rate} or mode {mode}")
+    if args.profile in TIMED_FAULTS and (trigger - 1) * rate < first:
+        raise ValueError("fault occurred before measurement, specify the host rate")
+    for link in links.values():
+        link.validate(math.ceil(last / rate))
+    timelines = {role: [] for role in roles}
+    stats = {role: summarize(t, first, last, timelines[role]) for role, t in traces.items()}
+    if not all(s["inputs"] for s in stats.values()) or len({t.inputs[0][2] for t in traces.values()}) != len(roles):
+        raise ValueError("expected local movement inputs from every player")
+    if args.render and not all(s["present_fps"] for s in stats.values()):
+        raise ValueError("no rendered frame timings")
+    result = dict(profile=args.profile, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
+                  frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
+                  sweep_keys=args.sweep_keys,
+                  scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
+                  repeated_data=sum(link.repeated for link in links.values()), packet_types=dict(types),
+                  fault_control=trigger if args.profile in TIMED_FAULTS else None,
+                  smoothing="off" if args.no_smoothing else "host" if args.smooth_host else "default",
+                  dropped=sum(link.dropped for link in links.values()), stale_requests=stale_requests,
+                  via_host=args.via_host, blocked=blocked, routes=routes, peers=stats)
+    write_report(out, result, timelines)
+    return result
+
+
+def failures(peers, limits):
+    return [f"{role} {name} {stats[name]} exceeds {limit}"
+            for role, stats in peers.items() for name, limit in limits.items()
+            if limit is not None and (stats[name] is None or stats[name] > limit)]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=[*PROFILES, "mixed"], default="wan")
+    parser.add_argument("--players", type=int, choices=range(2, 5), default=2)
+    parser.add_argument("--via-host", action="store_true", help="block direct connections between clients")
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--frames", type=int, default=500)
+    parser.add_argument("--warmup", type=int, default=80)
+    parser.add_argument("--rate", type=int, choices=range(1, 21), help="override the default control rate")
+    parser.add_argument("--mode", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--render", action="store_true")
+    smoothing = parser.add_mutually_exclusive_group()
+    smoothing.add_argument("--no-smoothing", action="store_true", help="disable network motion smoothing")
+    smoothing.add_argument("--smooth-host", action="store_true", help="disable smoothing on clients only")
+    parser.add_argument("--keyboard", action="store_true", help="send SDL key events in the windowed game")
+    parser.add_argument("--sweep-keys", action="store_true", help="vary SDL event timing across a simulation step")
+    parser.add_argument("--scenario", default="Worlds.c4f/Lavacaves.c4s",
+                        help="scenario path or 'track' for long runs on flat terrain")
+    parser.add_argument("--out", type=Path, help="new directory for both logs and JSON")
+    parser.add_argument("--max-p99-ms", type=float)
+    parser.add_argument("--max-input-ms", type=float)
+    parser.add_argument("--max-input-draw-ms", type=float, help="P95 from local input to first completed draw")
+    parser.add_argument("--max-p99-present-ms", type=float, help="P99 interval between completed draws")
+    parser.add_argument("--max-gap-ms", type=float)
+    parser.add_argument("--max-hitches", type=int)
+    parser.add_argument("--min-present-fps", type=float)
+    parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
+    args = parser.parse_args()
+    if args.sweep_keys:
+        args.keyboard = True
+    if args.via_host and args.players < 3:
+        parser.error("--via-host requires at least two clients (--players 3 or 4)")
+    if (args.keyboard or args.no_smoothing or args.smooth_host or args.min_present_fps is not None
+            or args.min_motion_fps is not None
+            or args.max_input_draw_ms is not None or args.max_p99_present_ms is not None):
+        args.render = True
+    if args.frames < 40 or args.warmup < 10:
+        parser.error("need at least 40 frames and 10 warmup frames")
+    if args.out:
+        out = args.out.resolve()
+        out.mkdir(parents=True)
+    else:
+        out = Path(tempfile.mkdtemp(prefix="lc-network-")).resolve()
+    print(f"Network benchmark in {out}", file=sys.stderr, flush=True)
+    try:
+        result = run(args, out)
+    except (ValueError, OSError) as exc:
+        print(f"FAILED: {exc} (see {out}/*.log)", file=sys.stderr)
+        return 1
+    summary = json.dumps(result, indent=2)
+    print(summary)
+    (out / "summary.json").write_text(summary + "\n")
+    errors = failures(result["peers"], dict(p99_ms=args.max_p99_ms,
+                      input_p95_ms=args.max_input_ms, max_ms=args.max_gap_ms,
+                      input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
+                      hitches=args.max_hitches))
+    for role, stats in result["peers"].items():
+        for field, minimum in (("present_fps", args.min_present_fps), ("motion_fps", args.min_motion_fps)):
+            if minimum is not None and (stats[field] is None or stats[field] < minimum):
+                errors.append(f"{role} {field} {stats[field]} below {minimum}")
+    for error in errors:
+        print(f"FAILED: {error}", file=sys.stderr)
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

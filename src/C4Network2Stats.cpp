@@ -324,6 +324,7 @@ C4Network2Stats::~C4Network2Stats()
 
 void C4Network2Stats::ExecuteFrame()
 {
+	if (Game.Control.isNetwork() && Game.Control.Network.IsRunning()) frames.Advance(timeGetTime());
 	statObjCount.RecordValue(C4Graph::ValueType(Game.Objects.ObjectCount()));
 }
 

@@ -26,6 +26,8 @@
 #include <C4FullScreen.h>
 #include <C4Gui.h>
 #include <C4LoaderScreen.h>
+#include <C4Network2Stats.h>
+#include <C4NetworkTest.h>
 #include <C4Wrappers.h>
 #include <C4Player.h>
 #include <C4Object.h>
@@ -114,7 +116,7 @@ void C4GraphicsSystem::FinishDrawing()
 	if (Application.isFullScreen) Application.DDraw->PageFlip();
 }
 
-void C4GraphicsSystem::Execute()
+void C4GraphicsSystem::Execute(C4RenderPhase phase)
 {
 	// activity check
 	if (!StartDrawing()) return;
@@ -166,12 +168,13 @@ void C4GraphicsSystem::Execute()
 
 	// Viewports
 	for (const auto &cvp : Viewports)
-		cvp->Execute();
+		cvp->Execute(phase);
 
 	if (Application.isFullScreen)
 	{
 		// Message board
-		MessageBoard.Execute();
+		if (phase == C4RenderPhase::Final) MessageBoard.Draw(MessageBoard.Output);
+		else MessageBoard.Execute();
 
 		// Upper board
 		UpperBoard.Execute();
@@ -179,7 +182,7 @@ void C4GraphicsSystem::Execute()
 		// Help & Messages
 		DrawHelp();
 		DrawHoldMessages();
-		DrawFlashMessage();
+		DrawFlashMessage(phase != C4RenderPhase::Final);
 	}
 
 	// InGame-GUI
@@ -200,6 +203,11 @@ void C4GraphicsSystem::Execute()
 
 	// done
 	FinishDrawing();
+	if (Application.isFullScreen && Game.IsRunning && Game.Control.isNetwork())
+	{
+		if (Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Draw();
+		if (C4NetworkTest::RelayPort) C4NetworkTest::OnPresent(static_cast<int>(phase));
+	}
 }
 
 bool C4GraphicsSystem::CloseViewport(C4Viewport *cvp)
@@ -648,7 +656,7 @@ void C4GraphicsSystem::FlashMessageOnOff(const char *strWhat, bool fOn)
 	FlashMessage(std::format("{}: {}", strWhat, LoadResStrChoice(fOn, C4ResStrTableKey::IDS_CTL_ON, C4ResStrTableKey::IDS_CTL_OFF)).c_str());
 }
 
-void C4GraphicsSystem::DrawFlashMessage()
+void C4GraphicsSystem::DrawFlashMessage(bool advance)
 {
 	if (!FlashMessageTime) return;
 	if (!Application.isFullScreen) return;
@@ -657,7 +665,7 @@ void C4GraphicsSystem::DrawFlashMessage()
 		(FlashMessageY == -1) ? Config.Graphics.ResY / 2 : FlashMessageY,
 		CStdDDraw::DEFAULT_MESSAGE_COLOR,
 		(FlashMessageX == -1) ? ACenter : ALeft);
-	FlashMessageTime--;
+	if (advance) --FlashMessageTime;
 	// Flash message timed out: redraw background
 	if (!FlashMessageTime) InvalidateBg();
 }

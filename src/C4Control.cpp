@@ -26,6 +26,7 @@
 #include <C4Log.h>
 #include <C4Wrappers.h>
 #include <C4Player.h>
+#include <C4NetworkTest.h>
 
 #include <cassert>
 #include <cinttypes>
@@ -384,6 +385,7 @@ void C4ControlPlayerSelect::CompileFunc(StdCompiler *pComp)
 
 void C4ControlPlayerControl::Execute(const std::shared_ptr<spdlog::logger> &) const
 {
+	if (C4NetworkTest::RelayPort) C4NetworkTest::OnControl(iPlr, iCom);
 	C4Player *pPlr = Game.Players.Get(iPlr);
 	if (pPlr)
 	{

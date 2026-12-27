@@ -16,6 +16,7 @@
  */
 
 #include <C4Network2IO.h>
+#include <C4NetworkTest.h>
 #include <C4Network2Reference.h>
 
 #include <C4Network2Discover.h>
@@ -1284,16 +1285,17 @@ C4Network2IOConnection::~C4Network2IOConnection()
 
 int C4Network2IOConnection::getLag() const
 {
+	const int pingTime = getPingTime();
 	// Last ping not answered yet?
-	if (iPingTime != -1 && iLastPing != ~0 && (iLastPong == ~0 || iLastPing > iLastPong))
+	if (pingTime != -1 && iLastPing != ~0 && (iLastPong == ~0 || iLastPing > iLastPong))
 	{
 		int iPingLag = timeGetTime() - iLastPing;
 		// Use it for lag measurement once it's larger then the last ping time
 		// (the ping time won't be better than this anyway once the pong's here)
-		return (std::max)(iPingLag, iPingTime);
+		return (std::max)(iPingLag, pingTime);
 	}
 	// Last ping result
-	return iPingTime;
+	return pingTime;
 }
 
 void C4Network2IOConnection::Set(C4NetIO *pnNetClass, C4Network2IOProtocol enProt, const C4NetIO::addr_t &nPeerAddr, const C4NetIO::addr_t &nConnectAddr, C4Network2IOConnStatus nStatus, const char *szPassword, uint32_t inID)
@@ -1492,6 +1494,7 @@ void C4Network2IOConnection::DoStatistics(int iInterval, int *pIRateSum, int *pO
 	inORate = inORate * 1000 / iInterval;
 	// set
 	iIRate = inIRate; iORate = inORate; iPacketLoss = inLoss;
+	if (C4NetworkTest::RelayPort && getPacketLoss()) C4NetworkTest::OnRepair(getPacketLoss());
 	// sum up
 	if (pIRateSum) *pIRateSum += iIRate;
 	if (pORateSum) *pORateSum += iORate;

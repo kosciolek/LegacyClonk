@@ -258,7 +258,6 @@ public:
 
 	virtual void Clear();
 	virtual void Execute();
-	void Run();
 	virtual void Quit();
 	virtual int32_t &ScreenWidth() = 0;
 	virtual int32_t &ScreenHeight() = 0;

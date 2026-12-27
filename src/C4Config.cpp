@@ -193,6 +193,7 @@ void C4ConfigGraphics::CompileFunc(StdCompiler *pComp)
 	pComp->Value(mkNamingAdapt(MaxRefreshDelay,      "MaxRefreshDelay",      30));
 	pComp->Value(mkNamingAdapt(Shader,               "Shader",               false, false, true));
 	pComp->Value(mkNamingAdapt(AutoFrameSkip,        "AutoFrameSkip",        true,  false, true));
+	pComp->Value(mkNamingAdapt(SmoothNetworkMotion,  "SmoothNetworkMotion",  true,  false, true));
 	pComp->Value(mkNamingAdapt(CacheTexturesInRAM,   "CacheTexturesInRAM",   100));
 
 	StdEnumEntry<DisplayMode> DisplayModes[] =
@@ -234,7 +235,9 @@ void C4ConfigSound::CompileFunc(StdCompiler *pComp)
 
 void C4ConfigNetwork::CompileFunc(StdCompiler *pComp)
 {
-	pComp->Value(mkNamingAdapt(ControlRate,           "ControlRate",           2,         false, true));
+	// Collect input every simulation frame unless the host chooses to batch it.
+	pComp->Value(mkNamingAdapt(ControlRate,           "ControlRate",           1,         false, true));
+	if (pComp->isCompiler()) ControlRate = std::clamp<int>(ControlRate, 1, C4MaxControlRate);
 	pComp->Value(mkNamingAdapt(s(WorkPath),           "WorkPath",              "Network", false, true));
 	pComp->Value(mkNamingAdapt(NoRuntimeJoin,         "NoRuntimeJoin",         true,      false, true));
 	pComp->Value(mkNamingAdapt(MaxResSearchRecursion, "MaxResSearchRecursion", 1,         false, true));

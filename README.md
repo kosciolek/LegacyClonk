@@ -107,6 +107,10 @@ The guide assumes the directory path to be `~/clonk`.
 
 Remark: In order to join network games with other players (who use release binaries) your `System.c4g` needs to match the one from the host. It can be obtained from [Releases](https://github.com/legacyclonk/LegacyClonk/releases/latest).
 
+### Network performance
+
+See the [network test guide](tests/network/README.md) for the latency and rendering controls, design notes, and a local multiplayer benchmark with packet loss, delay and jitter.
+
 ## Contact
 
 - IRC: [irc://irc.euirc.net/#legacyclonk](irc://irc.euirc.net/#legacyclonk)

@@ -17,6 +17,7 @@
 #pragma once
 
 #include "C4Control.h"
+#include "C4ControlTiming.h"
 #include "C4PacketBase.h"
 #include "C4Network2.h"
 
@@ -24,9 +25,8 @@
 
 // constants
 const int32_t C4ControlBacklog = 100, // (ctrl ticks)
-              C4ClientIDAll = C4ClientIDUnknown,
-              C4ControlOverflowLimit = 3, // (ctrl ticks)
-              C4MaxPreSend = 15; // (frames) - must be smaller than C4ControlBacklog!
+              C4ClientIDAll = C4ClientIDUnknown;
+static_assert(C4ControlTiming::MaxPreSend < C4ControlBacklog);
 
 const uint32_t C4ControlRequestInterval = 2000; // (ms)
 
@@ -67,36 +67,38 @@ public:
 	~C4GameControlNetwork();
 
 protected:
-	volatile bool fEnabled, fRunning;
+	std::atomic<bool> fEnabled, fRunning;
 
 	// local status
 	int32_t iClientID;
 	bool fHost, fActivated;
-	C4GameControlNetworkMode eMode;
+	C4GameControlNetworkMode eMode{CNM_Decentral};
 	int32_t iTargetTick;
 
-	// options
-	volatile int32_t iControlPreSend;
-
-	// statistics
+	// Input scheduling and statistics
+	C4ControlTiming timing; // main thread only
 	int32_t iWaitStart;
-	int32_t iAvgControlSendTime;
-	int32_t iTargetFPS; // used for PreSend-colculation
+	int32_t iTargetFPS;
 
 	// control send / recv status
 	std::atomic<std::int32_t> iControlSent, iControlReady;
+	// Published with iWaitStart under CtrlCSec. The network thread must
+	// not sample the simulation counters while the main thread advances.
+	int32_t currentTick{0};
+	std::uint32_t asyncWaitMs{0};
+	int32_t waitingForTick{-1}; // protected by CtrlCSec
 
 	// control list
 	C4GameControlPacket *pCtrlStack;
 	CStdCSec CtrlCSec;
 
 	// list of clients (activated only!)
-	C4GameControlClient *pClients;
+	C4GameControlClient *pClients{nullptr};
 	CStdCSec ClientsCSec;
 
 	// holds control that needs to be executed synchronized (main thread only)
 	C4Control SyncControl;
-	C4GameControlPacket *pSyncCtrlQueue;
+	C4GameControlPacket *pSyncCtrlQueue{nullptr};
 
 	// control request timing
 	uint32_t iNextControlReqeust;
@@ -110,9 +112,8 @@ public:
 	bool IsRunning()   const { return fRunning; }
 	bool IsActivated() const { return fActivated; }
 
-	int32_t getControlPreSend() const { return iControlPreSend; }
-	void setControlPreSend(int32_t iToVal) { iControlPreSend = (std::min)(iToVal, C4MaxPreSend); }
-	int32_t getAvgControlSendTime() const { return iAvgControlSendTime; }
+	int32_t getControlPreSend() const { return timing.PreSend(); }
+	int32_t getAvgControlSendTime() const { return timing.AverageUs(); }
 	void setTargetFPS(int32_t iToVal) { iTargetFPS = iToVal; }
 
 	// main thread communication
@@ -121,7 +122,7 @@ public:
 
 	void Execute(); // by main thread
 	bool CtrlReady(int32_t iTick); // by main thread
-	bool CtrlOverflow(int32_t iTick) const { return fRunning && iControlReady >= iTick + C4ControlOverflowLimit; } // by main thread
+	bool CtrlOverflow(int32_t iTick) const; // by main thread
 	int32_t GetBehind(int32_t iTick) const { return iControlReady - iTick + 1; } // by main thread
 	bool GetControl(C4Control *pCtrl, int32_t iTick); // by main thread
 	bool ClientReady(int32_t iClientID, int32_t iTick); // by main thread
@@ -147,7 +148,7 @@ public:
 	C4GameControlNetworkMode GetCtrlMode() const { return eMode; } // by main thread
 
 	// performance
-	void CalcPerformance(int32_t iCtrlTick); // by main thread
+	void CalcPerformance(const C4GameControlPacket &complete); // by main thread
 
 	// interfaces
 	void HandlePacket(char cStatus, const C4PacketBase *pPacket, C4Network2IOConnection *pConn);

@@ -21,6 +21,7 @@
 #include <C4Console.h>
 #include <C4GameLobby.h>
 #include <C4LogBuf.h>
+#include <C4NetworkTest.h>
 #include "C4TextEncoding.h"
 #include "StdMarkup.h"
 
@@ -138,7 +139,9 @@ public:
 C4LogSystem::LogSink::LogSink(std::unique_ptr<spdlog::formatter> formatter)
 	: base_sink{std::move(formatter)}
 {
-	std::string logFileName{C4CFN_Log};
+	// Each test process has a private user directory. Keep concurrent
+	// games from truncating another process's log in the data directory.
+	std::string logFileName{C4NetworkTest::RelayPort ? Config.AtUserPath(C4CFN_Log) : C4CFN_Log};
 	// open
 	int iLog = 2;
 #ifdef _WIN32
@@ -163,6 +166,7 @@ C4LogSystem::LogSink::LogSink(std::unique_ptr<spdlog::formatter> formatter)
 
 		// try different name
 		logFileName = std::format(C4CFN_LogEx, iLog++);
+		if (C4NetworkTest::RelayPort) logFileName = Config.AtUserPath(logFileName.c_str());
 	}
 }
 

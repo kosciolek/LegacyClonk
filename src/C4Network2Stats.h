@@ -20,6 +20,7 @@
 #pragma once
 
 #include "C4Application.h"
+#include "C4NetworkFrameStats.h"
 
 #include <StdBuf.h>
 
@@ -195,6 +196,7 @@ protected:
 public:
 	C4Network2Stats();
 	virtual ~C4Network2Stats();
+	C4NetworkFrameStats frames;
 
 	// periodic callbacks
 	void ExecuteFrame();

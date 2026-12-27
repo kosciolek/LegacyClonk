@@ -1,0 +1,300 @@
+/*
+ * LegacyClonk
+ *
+ * Distributed under the terms of the ISC license; see accompanying file
+ * "COPYING" for details.
+ */
+
+#include "C4ControlTiming.h"
+#include "C4DatagramTiming.h"
+#include "C4NetworkFrameStats.h"
+#include "C4Presentation.h"
+
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <cstdint>
+#include <limits>
+
+int main()
+{
+	// A host with one 70 ms peer needs 35 ms of travel time. A faster
+	// third player must not dilute that budget. A relay needs two legs.
+	C4ControlPaths paths;
+	assert(paths.Transit(false) == -1);
+	paths.Add(70);
+	assert(paths.Transit(false) == 35);
+	paths.Add(10);
+	paths.Add(-1);
+	assert(paths.Transit(false) == 35);
+	paths.hostPing = 63;
+	assert(paths.Transit(true) == 63);
+	paths.tunneled = true;
+	assert(paths.Transit(false) == 63);
+
+	C4ControlTiming t;
+	std::uint32_t now = 0;
+	auto tick = [&](int transit, int delta = 56, bool late = false)
+	{
+		now += delta;
+		t.Update(transit, now, late, 28, 2);
+		return t.PreSend();
+	};
+
+	// Start at a full measured sample, even with no previous history.
+	assert(tick(-1) == 1);
+	assert(tick(35) == 2);
+	assert(t.AverageUs() == 35000);
+	for (int i = 0; i < 80; ++i) assert(tick(35, i % 2 ? 63 : 49) == 2);
+
+	// A burst of controls immediately after loading should not leave a
+	// third frame of latency on an otherwise stable path.
+	C4ControlTiming startup;
+	startup.Update(43, 0, true, 28, 2);
+	startup.Update(43, 111, true, 28, 2);
+	startup.Update(43, 131, false, 28, 2);
+	assert(startup.PreSend() == 2);
+	for (int i = 1; i < 100; ++i)
+	{
+		startup.Update(35, 131 + 56 * i, false, 28, 2);
+		assert(startup.PreSend() == 2);
+	}
+
+	// Persistent variation or repeated deadline misses require protection,
+	// but one loss or a burst cannot grow the buffer without bound.
+	for (int i = 0; i < 32; ++i) tick(45, i % 2 ? 74 : 38);
+	assert(t.PreSend() == 3);
+	for (int i = 0; i < 12; ++i) assert(tick(15) == 3);
+	for (int i = 0; i < 320; ++i) tick(10);
+	assert(t.PreSend() == 1);
+	assert(tick(10, 1060, true) == 1);
+	for (int i = 0; i < 6; ++i) tick(10, 56, true);
+	assert(t.PreSend() == 2);
+	for (int i = 0; i < 100; ++i) tick(10, 56, true);
+	assert(t.PreSend() == 2);
+
+	// Pings use the same reliable stream as controls. A single delayed
+	// pong is reported repeatedly until the next ping (one second later).
+	t = {};
+	for (int i = 0; i < 100; ++i) tick(35);
+	for (int i = 0; i < 18; ++i) assert(tick(620) <= 3);
+	for (int i = 0; i < 120; ++i) tick(35);
+	assert(t.PreSend() == 2);
+
+	// A real recovery trace. A lost control and lost request delayed
+	// a pong. The next control was 8 ms late, then the path was fine.
+	t = {};
+	for (int i = 0; i < 75; ++i) t.Update(30, now += 28, false, 28, 1);
+	t.Update(148, now += 246, true, 28, 1);
+	t.Update(148, now += 36, true, 28, 1);
+	for (int i = 0; i < 25; ++i)
+	{
+		t.Update(148, now += 28, false, 28, 1);
+		assert(t.PreSend() == 2);
+	}
+
+	// A stalled first reply is also possible while loading a scenario.
+	// Quickly shed excess delay when the route has clearly recovered.
+	t = {};
+	for (int i = 0; i < 16; ++i) tick(330);
+	for (int i = 0; i < 105; ++i) tick(35);
+	assert(t.PreSend() <= 3);
+
+	// A central path close to a frame boundary may have a few ms of
+	// variation without ever making the client wait for controls.
+	t = {};
+	for (int i = 0; i < 200; ++i) assert(tick(76, i % 2 ? 48 : 64) == 3);
+
+	// When both the deadlines and the new ping confirm a slower route,
+	// react quickly to the change.
+	t = {};
+	for (int i = 0; i < 60; ++i) tick(35);
+	for (int i = 0; i < 4; ++i) tick(95, 80, true);
+	assert(t.PreSend() >= 4);
+
+	// A transit estimate can be nearly a second old after a route
+	// change. Repeated large stalls in a short interval should help
+	// both ends recover before the next ping. One stall is insufficient.
+	t = {};
+	for (int i = 0; i < 60; ++i) t.Update(35, now += 28, false, 28, 1);
+	t.Update(35, now += 94, true, 28, 1);
+	assert(t.PreSend() == 2);
+	for (int i = 0; i < 6; ++i) t.Update(35, now += 28, false, 28, 1);
+	t.Update(35, now += 87, true, 28, 1);
+	assert(t.PreSend() == 4);
+	for (int i = 0; i < 250; ++i) t.Update(35, now += 28, false, 28, 1);
+	assert(t.PreSend() == 2);
+
+	// Consistently low LAN pings including sub-millisecond replies.
+	t = {};
+	for (int i = 0; i < 200; ++i) assert(tick(i % 2) == 1);
+
+	// Millisecond timer rollover and maximum latency cannot wrap the estimate.
+	t = {};
+	now = std::numeric_limits<std::uint32_t>::max() - 112;
+	for (int i = 0; i < 4; ++i) assert(tick(35) == 2);
+	t = {};
+	assert(tick(std::numeric_limits<int>::max()) == 15);
+
+	// Control rate counts simulation steps per input, never milliseconds.
+	t = {};
+	t.Update(35, 100, false, 16, 3);
+	assert(t.PreSend() == 3);
+	t.Update(35, 148, false, 16, 3);
+	assert(t.PreSend() == 3);
+	// A deliberately filled send window cannot itself trigger fast-forward.
+	assert(!t.Overflow(2, 1));
+	t = {};
+	t.Update(100, 100, false, 16, 1);
+	assert(!t.Overflow(6, 1));
+	assert(t.Overflow(8, 1));
+	assert(!t.Overflow(3, 2));
+	assert(t.Overflow(5, 2));
+
+	// Each new send postpones the idle probe. Only the first send has
+	// to wake a sleeping scheduler. Even a wrapped deadline remains armed.
+	C4DatagramTimer probe;
+	assert(probe.Arm(100, 90));
+	assert(!probe.Arm(150, 90));
+	assert(!probe.Due(190));
+	assert(probe.Due(240));
+	probe.Cancel();
+	assert(!probe.Due(300));
+	assert(probe.Arm(std::numeric_limits<std::uint32_t>::max() - 89, 90));
+	assert(probe.Due(1));
+
+	// No backup traffic on clean links, for large packets, or if the
+	// receive window has fallen far behind. A ping, pong and control
+	// can all arrive in one short burst. Leave room for all three.
+	C4DatagramBackup backup;
+	assert(!backup.Schedule(100, 1, 24, 4));
+	backup.OnLoss(100);
+	assert(!backup.Schedule(100, 1, 200, 4));
+	assert(!backup.Schedule(100, 2, 24, 100));
+	assert(backup.Schedule(100, 3, 24, 4));
+	assert(backup.Schedule(101, 4, 24, 4));
+	assert(backup.Schedule(102, 5, 24, 4));
+	assert(!backup.Schedule(103, 6, 24, 4));
+	assert(!backup.Due(108));
+	assert(backup.Due(110));
+	assert(backup.Take() == 3);
+	assert(!backup.Due(110));
+	assert(backup.Due(111));
+	assert(backup.Take() == 4);
+	assert(backup.Due(112));
+	assert(backup.Take() == 5);
+	assert(!backup.Due(113));
+	assert(!backup.Schedule(115, 5, 24, 4));
+	assert(backup.Schedule(125, 6, 24, 4));
+	assert(backup.Due(140));
+	assert(backup.Take() == 6);
+	assert(!backup.Schedule(8200, 7, 24, 4));
+	// Recurring loss within a short interval warrants longer protection.
+	backup.OnLoss(9000);
+	assert(backup.Schedule(20100, 8, 24, 4));
+	assert(backup.Take() == 8);
+	assert(backup.Schedule(60000, 9, 24, 4));
+	assert(backup.Take() == 9);
+	assert(!backup.Schedule(70000, 10, 24, 4));
+	// If another packet goes missing as soon as the copies stop, the
+	// loss may have continued throughout the protected interval.
+	backup.OnLoss(71000);
+	assert(backup.Schedule(130000, 10, 24, 4));
+	assert(backup.Take() == 10);
+	assert(!backup.Schedule(132000, 11, 24, 4));
+	// A genuinely quiet period resets the next episode to eight seconds.
+	backup.OnLoss(150000);
+	assert(backup.Schedule(157000, 12, 24, 4));
+	assert(backup.Take() == 12);
+	assert(!backup.Schedule(159000, 13, 24, 4));
+
+	// Keep the sustained cap, even with packets arriving every millisecond.
+	C4DatagramBackup flood;
+	flood.OnLoss(1000);
+	int count = 0;
+	for (std::uint32_t ms = 1000; ms < 6000; ++ms)
+	{
+		while (flood.Due(ms)) flood.Take();
+		count += flood.Schedule(ms, ms, 24, 3);
+	}
+	assert(count == 202);
+
+	// A deadline near the 32-bit timer rollover also works.
+	now = std::numeric_limits<std::uint32_t>::max() - 3;
+	backup.OnLoss(now);
+	assert(backup.Schedule(now, 0, 24, 1));
+	assert(!backup.Due(now));
+	assert(backup.Due(8));
+	assert(backup.Take() == 0);
+
+	// A second presentation may use idle time. It cannot displace the
+	// next simulation tick or stack up when the renderer is slow.
+	C4PresentationClock display;
+	display.Observe(3, 28);
+	assert(display.Arm(100, 101, 28));
+	assert(display.Wait(104) == 10);
+	assert(display.Wait(115) == 0);
+	assert(display.Consume(115));
+	assert(display.Wait(116) == -1);
+	assert(!display.Consume(117));
+	assert(display.Arm(128, 128, 28));
+	assert(!display.Consume(151));
+	assert(display.Arm(156, 156, 28));
+	display.Observe(16, 28);
+	assert(!display.Consume(171));
+	assert(!display.Arm(184, 184, 28));
+	// One transient delay skips a draw. Repeatedly exceeding the budget
+	// backs off for longer to keep the game responsive.
+	display.Observe(4, 28);
+	assert(display.Arm(212, 212, 28));
+	display.Observe(15, 28);
+	for (int i = 0; i < 10; ++i) display.Observe(4, 28);
+	assert(!display.Arm(500, 500, 28));
+	for (int i = 0; i < 40; ++i) display.Observe(4, 28);
+	assert(display.Arm(now, now + 1, 28));
+	assert(display.Wait(now + 3) == 11);
+	assert(display.Consume(now + 14));
+	assert(!display.Arm(200, 214, 28));
+
+	// Integer pixel artwork stays on the pixel grid. Preserve one-pixel
+	// motion and snap large jumps without smearing teleports across terrain.
+	assert(C4PresentationClock::HalfMotion(1) == 0);
+	assert(C4PresentationClock::HalfMotion(-3) == -1);
+	assert(C4PresentationClock::HalfMotion(4) == 2);
+	assert(C4PresentationClock::HalfMotion(200) == 0);
+	const auto [dx, dy] = C4PresentationClock::MotionOffset(6, -4, 201, 201);
+	assert(dx == -3 && dy == 2);
+	// A resting object can wake to check gravity ten frames after it
+	// stopped. Its previous displacement must no longer move the sprite.
+	const auto [oldX, oldY] = C4PresentationClock::MotionOffset(6, -4, 201, 210);
+	assert(oldX == 0 && oldY == 0);
+	// Never interpolate the world into an area outside the landscape
+	// when the camera crosses a border.
+	assert(C4PresentationClock::CameraPosition(10, 16, 20) == 13);
+	assert(C4PresentationClock::CameraPosition(-6, 2, 20) == 2);
+	assert(C4PresentationClock::CameraPosition(23, 18, 20) == 18);
+	assert(C4PresentationClock::CameraPosition(18, 22, 20) == 22);
+
+	// Report advancing simulation steps and completed draws separately.
+	// Repeated waits for the same step count only once.
+	C4NetworkFrameStats live;
+	assert(live.Measure(28).steps == 0);
+	now = std::numeric_limits<std::uint32_t>::max() - 150;
+	live.Advance(now);
+	for (int i = 0; i < 180; ++i)
+	{
+		live.Draw();
+		live.Draw();
+		if (!i) { live.Wait(); live.Wait(); }
+		live.Advance(now += i ? 28 : 91);
+	}
+	const auto window = live.Measure(28);
+	assert(window.steps == 180 && window.maxMs == 91 && window.p99Ms == 28);
+	assert(window.waits == 1 && window.hitches == 1);
+	assert(window.stepsPerSecond > 35 && window.stepsPerSecond < 35.5);
+	assert(window.drawsPerSecond == 2 * window.stepsPerSecond);
+	live.Advance(now += 28);
+	assert(live.Measure(28).maxMs == 28 && live.Measure(28).hitches == 0);
+	assert(live.Measure(28).waits == 0 && live.Measure(16).hitches == 180);
+}

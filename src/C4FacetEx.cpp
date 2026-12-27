@@ -26,6 +26,7 @@ void C4FacetEx::Set(C4Surface *nsfc, int nx, int ny, int nwdt, int nhgt, int ntx
 {
 	C4Facet::Set(nsfc, nx, ny, nwdt, nhgt);
 	TargetX = ntx; TargetY = nty;
+	Interpolate = false;
 }
 
 C4FacetEx C4FacetEx::GetSection(int iSection)

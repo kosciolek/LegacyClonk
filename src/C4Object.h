@@ -33,6 +33,7 @@
 
 #include <array>
 #include <string>
+#include <utility>
 
 /* Object status */
 
@@ -131,6 +132,7 @@ public:
 	int32_t old_x, old_y; C4LArea Area; // position as currently seen by Game.Objecets.Sectors. UpdatePos to sync.
 	int32_t r;
 	int32_t motion_x, motion_y;
+	int32_t lastMotionFrame; // presentation only, never serialized
 	int32_t NoCollectDelay;
 	int32_t Base;
 	int32_t Mass, OwnMass;
@@ -374,10 +376,8 @@ public:
 	bool ShiftContents(bool fShiftBack, bool fDoCalls); // rotate through contents
 	void DirectComContents(C4Object *pTarget, bool fDoCalls); // direct com: scroll contents to given ID
 
-	inline void TargetPos(int32_t &riTx, int32_t &riTy, const C4Facet &fctViewport) // update scroll pos applying parallaxity
-	{
-		if (Category & C4D_Parallax) ApplyParallaxity(riTx, riTy, fctViewport);
-	}
+	std::pair<int, int> GetDrawOffset(const C4FacetEx &viewport) const;
+	void TargetPos(int32_t &riTx, int32_t &riTy, const C4FacetEx &fctViewport);
 
 	void ApplyParallaxity(int32_t &riTx, int32_t &riTy, const C4Facet &fctViewport); // apply parallaxity by locals of object
 	bool IsInLiquidCheck(); // returns whether the Clonk is within liquid material

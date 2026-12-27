@@ -183,8 +183,9 @@ void C4GameMessage::Draw(C4FacetEx &cgo, int32_t iPlayer)
 		if (Type == C4GM_Target || Type == C4GM_TargetPlayer)
 		{
 			Target->GetViewPos(iMsgX, iMsgY, cgo.TargetX, cgo.TargetY, cgo);
+			const auto [dx, dy] = Target->GetDrawOffset(cgo);
 			iMsgY -= Target->Def->Shape.Hgt / 2 + 5;
-			iMsgX += X; iMsgY += Y;
+			iMsgX += X + dx; iMsgY += Y + dy;
 		}
 		else
 		{

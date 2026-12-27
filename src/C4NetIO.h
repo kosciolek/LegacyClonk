@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "C4DatagramTiming.h"
 #include "C4Network2Address.h"
 #include "Standard.h"
 #include "StdSync.h"
@@ -26,6 +27,7 @@
 #include "StdCompiler.h"
 #include "StdScheduler.h"
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -579,7 +581,10 @@ protected:
 	protected:
 		// constants
 		static const unsigned int iConnectRetries; // = 5
-		static const unsigned int iReCheckInterval; // = 1000 (ms)
+		static constexpr unsigned int ReorderWindowMs = 12;
+		static constexpr unsigned int QuickRecheckMs = 32;
+		static constexpr unsigned int InitialRecheckMs = 120;
+		static constexpr unsigned int IdleProbeMs = 90;
 
 		// parent class
 		C4NetIOUDP *const pParent;
@@ -594,8 +599,8 @@ protected:
 		enum ConnStatus
 		{
 			CS_None, CS_Conn, CS_Works, CS_Closed
-		}
-		eStatus;
+		};
+		std::atomic<ConnStatus> eStatus;
 		// does multicast work?
 		bool fMultiCast;
 		// selected for broadcast?
@@ -612,17 +617,19 @@ protected:
 		unsigned int iIPacketCounter, iRIPacketCounter;
 		unsigned int iIMCPacketCounter, iRIMCPacketCounter;
 
-		unsigned int iMCAckPacketCounter;
+		unsigned int iAckPacketCounter{0}, iMCAckPacketCounter;
+		C4DatagramBackup backup;
+		C4DatagramTimer idleProbe;
 
 		// output critical section
 		CStdCSec OutCSec;
 
 		// connection check time limit
-		unsigned int iNextReCheck;
-		unsigned int iLastPacketAsked, iLastMCPacketAsked;
+		unsigned int iNextReCheck{0}, recheckDelay{0};
+		unsigned int iLastPacketAsked{0}, iLastMCPacketAsked{0};
 
 		// timeout
-		unsigned int iTimeout;
+		unsigned int iTimeout{0};
 		unsigned int iRetries;
 
 		// statistics
@@ -658,7 +665,7 @@ protected:
 		unsigned int GetMCAckPacketCounter() const { return iMCAckPacketCounter; }
 
 		// timeout checking
-		int GetTimeout() { return iTimeout; }
+		unsigned int GetTimeout() const;
 		void CheckTimeout();
 
 		// selected for broadcast?
@@ -670,8 +677,7 @@ protected:
 		void SetAltAddr(const C4NetIO::addr_t &naddr2) { addr2 = naddr2; }
 
 		// statistics
-		int GetIRate() const { return iIRate; }
-		int GetORate() const { return iORate; }
+		void GetStatistics(int *in, int *out, int *loss);
 		void ClearStatistics();
 
 	protected:

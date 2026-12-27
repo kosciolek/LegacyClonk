@@ -20,6 +20,7 @@
 #include "C4Components.h"
 #include "C4Game.h"
 #include "C4Gui.h"
+#include "C4NetworkTest.h"
 #include "C4Wrappers.h"
 
 #include <iterator>
@@ -421,7 +422,7 @@ bool C4GameParameters::Load(C4Group &hGroup, C4Scenario *pScenario, const char *
 		DefaultCompiler.Compile(mkParAdapt(*this, pScenario));
 
 		// Set random seed
-		RandomSeed = static_cast<int32_t>(time(nullptr));
+		RandomSeed = C4NetworkTest::RelayPort ? 12345 : static_cast<int32_t>(time(nullptr));
 
 		// Set control rate default
 		if (ControlRate < 0)

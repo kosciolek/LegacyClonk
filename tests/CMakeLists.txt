@@ -12,6 +12,9 @@
 # for the above references.
 
 function (add_test_target TEST_NAME)
+	if (NOT TARGET Catch2::Catch2WithMain)
+		find_package(Catch2 3 REQUIRED)
+	endif ()
 	set(TARGET "test_${TEST_NAME}")
 	cmake_parse_arguments(PARSE_ARGV 1 "ADD_TEST" "" "" "SOURCES;INCLUDE_DIRS;LIBRARIES")
 
@@ -24,3 +27,13 @@ function (add_test_target TEST_NAME)
 
 	add_test(NAME "${TEST_NAME}" COMMAND "${TARGET}" WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 endfunction ()
+
+# These tests do not require the game data, a display or network access.
+add_executable(test_NetworkTiming network/test_timing.cpp)
+target_include_directories(test_NetworkTiming PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME NetworkTiming COMMAND test_NetworkTiming)
+
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if (Python3_Interpreter_FOUND)
+	add_test(NAME NetworkBenchmark COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/network/test_netbench.py")
+endif ()

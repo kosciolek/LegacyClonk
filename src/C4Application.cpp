@@ -31,6 +31,8 @@
 #include <C4Log.h>
 #include <C4GamePadCon.h>
 #include <C4GameLobby.h>
+#include <C4Gui.h>
+#include <C4NetworkTest.h>
 #include "C4Toast.h"
 
 #ifdef _WIN32
@@ -117,7 +119,9 @@ void C4Application::DoInit()
 	// Init C4Group
 	C4Group_SetMaker(Config.General.Name);
 	C4Group_SetProcessCallback(&ProcessCallback);
-	C4Group_SetTempPath(Config.General.TempPath);
+	// Parallel test clients extract the same scenario from a packed group.
+	// Keep scratch files in their individual workspaces.
+	C4Group_SetTempPath(C4NetworkTest::RelayPort ? Config.General.UserPath : Config.General.TempPath);
 	C4Group_SetSortList(C4CFN_FLS);
 
 	// Open log
@@ -403,8 +407,28 @@ void C4Application::QuitGame()
 	}
 }
 
+void C4Application::Run()
+{
+	for (;;)
+	{
+		// Network events and the regular simulation timer take priority.
+		// Only the outer message loop can issue an extra draw.
+		const auto result = HandleMessage(presentation.Wait(timeGetTime()), true);
+		if (result == HR_Failure) return;
+		if (result != HR_Timeout) continue;
+		const auto start = timeGetTime();
+		if (presentation.Consume(start) && AppState == C4AS_Game && Game.IsRunning &&
+			Game.Control.isNetwork() && Game.Control.Network.IsRunning() && !Game.GameGo && !C4GUI::IsActive())
+		{
+			Game.GraphicsSystem.Execute(C4RenderPhase::Final);
+			presentation.Observe(timeGetTime() - start, iGameTickDelay);
+		}
+	}
+}
+
 void C4Application::Execute()
 {
+	presentation.Cancel();
 	CStdApp::Execute();
 	// Recursive execution check
 	static int32_t iRecursionCount = 0;
@@ -450,21 +474,33 @@ void C4Application::Execute()
 	case C4AS_Game:
 	{
 		uint32_t iThisGameTick = timeGetTime();
+		const auto previousFrame = Game.FrameCounter;
+		bool testTick = false;
 		// Game (do additional timing check)
 		if (Game.IsRunning && iRecursionCount <= 1) if (Game.GameGo || !iExtraGameTickDelay || (iThisGameTick > iLastGameTick + iExtraGameTickDelay))
 		{
 			// Execute
+			testTick = C4NetworkTest::RelayPort && Game.Control.isNetwork();
+			if (testTick) C4NetworkTest::BeginTick();
 			Game.Execute();
 			// Save back time
 			iLastGameTick = iThisGameTick;
 		}
 		// Graphics
+		const bool drawn = !Game.DoSkipFrame && Config.Graphics.Engine != GFXENGN_NOGFX;
 		if (!Game.DoSkipFrame)
 		{
 			uint32_t iPreGfxTime = timeGetTime();
 			// Fullscreen mode
 			if (isFullScreen)
-				FullScreen.Execute();
+			{
+				const bool smooth = drawn && Config.Graphics.SmoothNetworkMotion && !iExtraGameTickDelay &&
+					Game.FrameCounter != previousFrame && !Game.GameGo && Game.FrameSkip == 1 &&
+					Game.Control.isNetwork() && Game.Control.Network.IsRunning() && !C4GUI::IsActive();
+				const bool blend = smooth && presentation.Arm(iThisGameTick, iPreGfxTime, iGameTickDelay);
+				FullScreen.Execute(blend ? C4RenderPhase::Midpoint : C4RenderPhase::Normal);
+				if (smooth) presentation.Observe(timeGetTime() - iThisGameTick, iGameTickDelay);
+			}
 			// Console mode
 			else
 				Console.Execute();
@@ -473,6 +509,7 @@ void C4Application::Execute()
 		}
 		else
 			Game.DoSkipFrame = false;
+		if (testTick) C4NetworkTest::EndTick(drawn);
 		// Sound
 		SoundSystem->Execute();
 		// Gamepad

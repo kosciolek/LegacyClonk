@@ -19,6 +19,7 @@
 #pragma once
 
 #include <C4FacetEx.h>
+#include <C4Presentation.h>
 #include <C4MessageBoard.h>
 #include <C4UpperBoard.h>
 #include <C4Shape.h>
@@ -57,7 +58,7 @@ public:
 	void Clear();
 	bool StartDrawing();
 	void FinishDrawing();
-	void Execute();
+	void Execute(C4RenderPhase phase = C4RenderPhase::Normal);
 	void FlashMessage(const char *szMessage);
 	void FlashMessageOnOff(const char *strWhat, bool fOn);
 	void DeactivateDebugOutput();
@@ -90,7 +91,7 @@ protected:
 	char FlashMessageText[C4MaxTitle + 1];
 	int32_t FlashMessageTime, FlashMessageX, FlashMessageY;
 	void DrawHelp();
-	void DrawFlashMessage();
+	void DrawFlashMessage(bool advance);
 	void DrawHoldMessages();
 	void DrawFullscreenBackground();
 	void ClearFullscreenBackground();

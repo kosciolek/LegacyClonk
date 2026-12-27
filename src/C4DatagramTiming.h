@@ -1,0 +1,96 @@
+/*
+ * LegacyClonk
+ *
+ * Distributed under the terms of the ISC license; see accompanying file
+ * "COPYING" for details.
+ */
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+// Timers are armed while sending and observed by the socket scheduler.
+// Time is in wrapping milliseconds, with zero reserved for "disarmed".
+class C4DatagramTimer
+{
+public:
+	bool Arm(std::uint32_t now, std::uint32_t delay)
+	{
+		const auto when = now + delay;
+		return deadline.exchange(when ? when : 1) == 0;
+	}
+
+	void Cancel() { deadline = 0; }
+	std::uint32_t Deadline() const { return deadline.load(); }
+	bool Due(std::uint32_t now) const
+	{
+		const auto when = Deadline();
+		return when && static_cast<std::int32_t>(when - now) <= 0;
+	}
+
+private:
+	std::atomic<std::uint32_t> deadline{0};
+};
+
+// After a confirmed gap, protect small, ordered UDP packets against another
+// short loss. A second copy has the original sequence number and therefore
+// cannot deliver the command twice. No allocations or new packet formats.
+class C4DatagramBackup
+{
+public:
+	// All mutations are under the peer's outgoing lock. Only the deadline
+	// needs to be visible to the socket scheduler without taking that lock.
+	void OnLoss(std::uint32_t now)
+	{
+		// Successful copies hide loss from the sender. A request just
+		// after they stop is evidence the link still needs protection.
+		// Group requests during one short outage into a single episode.
+		if (!window || now - lastLoss >= window + History)
+			window = Initial;
+		else if (now - lastLoss >= 500)
+			window = 60000;
+		lastLoss = now;
+	}
+
+	bool Schedule(std::uint32_t now, std::uint32_t number, std::size_t size, std::uint32_t outstanding)
+	{
+		if (!window) return false;
+		if (now - lastLoss >= window + History) window = 0;
+		if (now - lastLoss >= window || size > 128 || outstanding > 64 || count == queue.size())
+			return false;
+		// Refill one copy every 25ms (40/s). Allow a ping, its counterpart's
+		// reply and one control in the same burst.
+		credit = std::min(MaxCredit, credit + std::min(MaxCredit, now - lastRefill));
+		lastRefill = now;
+		if (credit < Cost) return false;
+		credit -= Cost;
+		queue[count++] = {number, now};
+		if (count == 1) timer.Arm(now, Delay);
+		return true;
+	}
+
+	std::uint32_t Deadline() const { return timer.Deadline(); }
+	bool Due(std::uint32_t now) const { return timer.Due(now); }
+
+	std::uint32_t Take()
+	{
+		const auto first = queue[0].number;
+		for (unsigned i = 1; i < count; ++i) queue[i - 1] = queue[i];
+		if (--count) timer.Arm(queue[0].sent, Delay);
+		else timer.Cancel();
+		return first;
+	}
+
+private:
+	static constexpr std::uint32_t Initial = 8000, History = 8000;
+	static constexpr std::uint32_t Cost = 25, MaxCredit = 3 * Cost, Delay = 10;
+	std::uint32_t window{0}, lastLoss{0}, lastRefill{0}, credit{MaxCredit};
+	struct Copy { std::uint32_t number, sent; };
+	std::array<Copy, MaxCredit / Cost> queue{};
+	unsigned count{0};
+	C4DatagramTimer timer;
+};

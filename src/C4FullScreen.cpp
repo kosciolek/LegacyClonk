@@ -487,12 +487,12 @@ void C4FullScreen::Close()
 		Application.Quit();
 }
 
-void C4FullScreen::Execute()
+void C4FullScreen::Execute(C4RenderPhase phase)
 {
 	// Execute menu
 	if (pMenu) pMenu->Execute();
 	// Draw
-	Game.GraphicsSystem.Execute();
+	Game.GraphicsSystem.Execute(phase);
 }
 
 bool C4FullScreen::ViewportCheck()

@@ -21,13 +21,15 @@
 #include <C4GameControl.h>
 #include <C4Game.h>
 #include <C4Log.h>
+#include <C4Network2Stats.h>
+#include <C4NetworkTest.h>
 
 // *** C4GameControlNetwork
 
 C4GameControlNetwork::C4GameControlNetwork(C4GameControl *pnParent)
 	: fEnabled(false), fRunning(false), iClientID(C4ClientIDUnknown),
 	fActivated(false), iTargetTick(-1),
-	iControlPreSend(1), iWaitStart(-1), iAvgControlSendTime(0), iTargetFPS(DefaultTargetFPS),
+	iWaitStart(-1), iTargetFPS(DefaultTargetFPS),
 	iControlSent(0), iControlReady(0),
 	pCtrlStack(nullptr),
 	iNextControlReqeust(0),
@@ -46,7 +48,7 @@ bool C4GameControlNetwork::Init(int32_t inClientID, bool fnHost, int32_t iStartT
 	if (IsEnabled()) Clear();
 	// init
 	iClientID = inClientID; fHost = fnHost;
-	Game.Control.ControlTick = iStartTick;
+	currentTick = Game.Control.ControlTick = iStartTick;
 	iControlSent = iControlReady = Game.Control.getNextControlTick() - 1;
 	fActivated = fnActivated;
 	pNetwork = pnNetwork;
@@ -55,15 +57,17 @@ bool C4GameControlNetwork::Init(int32_t inClientID, bool fnHost, int32_t iStartT
 	// make sure no control has been lost
 	pNetwork->Clients.BroadcastMsgToConnClients(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(iControlReady + 1)));
 	// ok
-	fEnabled = true; fRunning = false;
 	iTargetFPS = DefaultTargetFPS; iNextControlReqeust = timeGetTime() + C4ControlRequestInterval;
+	fRunning = false; fEnabled = true;
 	return true;
 }
 
 void C4GameControlNetwork::Clear() // by main thread
 {
+	CStdLock CtrlLock(&CtrlCSec);
 	fEnabled = false; fRunning = false;
-	iAvgControlSendTime = 0;
+	timing = {};
+	iWaitStart = -1;
 	ClearCtrl(); ClearClients();
 	// clear sync control
 	SyncControl.Clear();
@@ -81,9 +85,18 @@ void C4GameControlNetwork::Execute() // by main thread
 	if (Game.FrameCounter % Game.Control.ControlRate)
 		return;
 
-	// Save time the control tick was reached
-	if (iWaitStart == -1)
-		iWaitStart = timeGetTime();
+	// Publish the deadline once, including when a tick has to wait for
+	// several timer events. Keep simulation reads on the main thread.
+	{
+		CStdLock CtrlLock(&CtrlCSec);
+		currentTick = pParent->ControlTick;
+		if (iWaitStart == -1)
+		{
+			iWaitStart = timeGetTime();
+			if (eMode == CNM_Async)
+				asyncWaitMs = pParent->ControlRate * (Config.Network.AsyncMaxWait * 1000) / iTargetFPS;
+		}
+	}
 
 	// Execute any queued sync control
 	ExecQueuedSyncCtrl();
@@ -91,10 +104,24 @@ void C4GameControlNetwork::Execute() // by main thread
 
 bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 {
-	// check for complete control and pack it
+	// Arm the wakeup under the same lock as completion. A packet that
+	// arrives between the readiness check and sleeping must not be missed.
+	CStdLock CtrlLock(&CtrlCSec);
 	CheckCompleteCtrl(false);
-	// control ready?
-	return iControlReady >= iTick;
+	const bool ready = iControlReady >= iTick;
+	waitingForTick = ready ? -1 : iTick;
+	if (!ready && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Wait();
+	return ready;
+}
+
+bool C4GameControlNetwork::CtrlOverflow(int32_t iTick) const
+{
+	if (!fRunning) return false;
+	const int ahead = iControlReady - iTick;
+	// An intentional send window is not a backlog. Spectators and clients
+	// chasing a target still need to fast-forward to catch up.
+	if (!fActivated || iTargetTick >= 0) return ahead >= C4ControlTiming::OverflowLimit;
+	return timing.Overflow(ahead, pParent->ControlRate);
 }
 
 bool C4GameControlNetwork::GetControl(C4Control *pCtrl, int32_t iTick) // by main thread
@@ -109,7 +136,7 @@ bool C4GameControlNetwork::GetControl(C4Control *pCtrl, int32_t iTick) // by mai
 	pCtrl->Clear();
 	pCtrl->Append(pPkt->getControl());
 	// calc performance
-	CalcPerformance(iTick);
+	CalcPerformance(*pPkt);
 	iWaitStart = -1;
 	// ok
 	return true;
@@ -144,7 +171,7 @@ bool C4GameControlNetwork::CtrlNeeded(int32_t iFrame) const // by main thread
 {
 	if (!IsEnabled() || !fActivated) return false;
 	// check: should we send something at the moment?
-	int32_t iSendFor = pParent->getCtrlTick(iFrame + iControlPreSend);
+	int32_t iSendFor = pParent->getCtrlTick(iFrame + timing.PreSend());
 	// target tick set? do special check
 	if (iTargetTick >= 0 && iControlSent >= iTargetTick) return false;
 	// control sent for this ctrl tick?
@@ -329,6 +356,10 @@ void C4GameControlNetwork::SetRunning(bool fnRunning, int32_t inTargetTick) // b
 	assert(fEnabled);
 	// check for redundant update, stop if running (safety)
 	if (fRunning == fnRunning && iTargetTick == inTargetTick) return;
+	if (Game.pNetworkStatistics) Game.pNetworkStatistics->frames = {};
+	CStdLock CtrlLock(&CtrlCSec);
+	waitingForTick = -1;
+	iWaitStart = -1;
 	fRunning = false;
 	// set
 	iTargetTick = inTargetTick;
@@ -346,6 +377,7 @@ void C4GameControlNetwork::SetRunning(bool fnRunning, int32_t inTargetTick) // b
 void C4GameControlNetwork::SetActivated(bool fnActivated) // by main thread
 {
 	assert(fEnabled);
+	CStdLock CtrlLock(&CtrlCSec);
 	// no change? ignore
 	if (fActivated == fnActivated) return;
 	// set
@@ -358,6 +390,7 @@ void C4GameControlNetwork::SetActivated(bool fnActivated) // by main thread
 void C4GameControlNetwork::SetCtrlMode(C4GameControlNetworkMode enMode) // by main thread
 {
 	assert(fEnabled);
+	CStdLock CtrlLock(&CtrlCSec);
 	// no change?
 	if (eMode == enMode) return;
 	// set mode
@@ -365,83 +398,57 @@ void C4GameControlNetwork::SetCtrlMode(C4GameControlNetworkMode enMode) // by ma
 	// changed to decentral? rebroadcast all own control
 	if (enMode == CNM_Decentral)
 	{
-		CStdLock CtrlLock(&CtrlCSec); C4GameControlPacket *pPkt;
+		C4GameControlPacket *pPkt;
 		for (int32_t iCtrlTick = Game.Control.ControlTick; (pPkt = getCtrl(iClientID, iCtrlTick)); iCtrlTick++)
 			Game.Network.Clients.BroadcastMsgToClients(MkC4NetIOPacket(PID_Control, *pPkt));
 	}
 	else if (enMode == CNM_Central && fHost)
 	{
-		CStdLock CtrlLock(&CtrlCSec); C4GameControlPacket *pPkt;
+		C4GameControlPacket *pPkt;
 		for (int32_t iCtrlTick = Game.Control.ControlTick; (pPkt = getCtrl(C4ClientIDAll, iCtrlTick)); iCtrlTick++)
 			Game.Network.Clients.BroadcastMsgToClients(MkC4NetIOPacket(PID_Control, *pPkt));
 	}
 }
 
-void C4GameControlNetwork::CalcPerformance(int32_t iCtrlTick)
+void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 {
-	CStdLock ControlLock(&CtrlCSec);
+	// GetControl holds CtrlCSec. Only look at active clients.
 	CStdLock ClientLock(&ClientsCSec);
-	// should only be called if ready
-	assert(CtrlReady(iCtrlTick));
-	// calc perfomance for all clients
-	int32_t iClientsPing = 0; int32_t iPingClientCount = 0; int32_t iNumTunnels = 0; int32_t iHostPing = 0;
-	for (C4GameControlClient *pClient = pClients; pClient; pClient = pClient->pNext)
+	C4ControlPaths paths;
+	const bool centralClient = eMode != CNM_Decentral && !fHost;
+	bool hasRemote = centralClient;
+	for (auto client = pClients; client; client = client->pNext)
 	{
-		// Some rudimentary PreSend-calculation
-		// get associated connection - nullptr for self
-		C4Network2Client *pNetClt = Game.Network.Clients.GetClientByID(pClient->getClientID());
-		if (pNetClt && !pNetClt->isLocal())
-		{
-			C4Network2IOConnection *pConn = pNetClt->getMsgConn();
-			if (!pConn)
-				// remember tunnel
-				++iNumTunnels;
-			else
-				// store ping
-				if (pClient->getClientID() == C4ClientIDHost)
-					iHostPing = pConn->getPingTime();
-				else
-				{
-					iClientsPing += pConn->getPingTime();
-					++iPingClientCount;
-				}
-		}
-		// Performance statistics
-		// find control (may not be found, if we only got the complete ctrl)
-		C4GameControlPacket *pCtrl = getCtrl(pClient->getClientID(), iCtrlTick);
-		if (!pCtrl) continue;
-		// calc stats
-		pClient->AddPerf(pCtrl->getTime() - iWaitStart);
+		const auto id = client->getClientID();
+		if (const auto ctrl = getCtrl(id, complete.getCtrlTick()))
+			client->AddPerf(ctrl->getTime() - iWaitStart);
+
+		if (id == iClientID) continue;
+		hasRemote = true;
+		const auto remote = pNetwork->Clients.GetClientByID(id);
+		if (remote && remote->getMsgConn())
+			paths.Add(remote->getMsgConn()->getPingTime());
+		else
+			paths.tunneled = true;
 	}
-	// Now do PreSend-calcs based on ping times
-	int32_t iControlSendTime;
-	if (eMode == CNM_Decentral)
+	if (!hasRemote || !fActivated)
 	{
-		// average ping time
-		iControlSendTime = (iClientsPing + iHostPing * (iNumTunnels + 1)) / (iPingClientCount + iNumTunnels + 1);
-		// decentral mode: Only half the ping is used if there are no tunnels
-		if (!iNumTunnels) iControlSendTime /= 2;
+		timing = {};
+		return;
 	}
-	else
-	{
-		// central mode: Control must go to host and back
-		iControlSendTime = iHostPing;
-	}
-	// calc some average
-	if (iControlSendTime)
-	{
-		iAvgControlSendTime = (iAvgControlSendTime * 149 + iControlSendTime * 1000) / 150;
-		// now calculate the all-time optimum PreSend there is
-		int32_t iBestPreSend = BoundBy((iTargetFPS * iAvgControlSendTime) / 1000000 + 1, 1, 15);
-		// fixed PreSend?
-		if (iTargetFPS <= 0) iBestPreSend = -iTargetFPS;
-		// Ha! Set it!
-		if (getControlPreSend() != iBestPreSend)
-		{
-			setControlPreSend(iBestPreSend);
-			Game.GraphicsSystem.FlashMessage(std::format("PreSend: {}  - TargetFPS: {}", iBestPreSend, iTargetFPS).c_str());
-		}
-	}
+
+	// The host can forward packets even when it has no active player.
+	if (!fHost)
+		if (const auto host = pNetwork->Clients.GetHost(); host && host->getMsgConn())
+			paths.hostPing = host->getMsgConn()->getPingTime();
+
+	const auto ready = static_cast<std::uint32_t>(complete.getTime());
+	// Ignore small timer/scheduler discrepancies when counting missed deadlines.
+	const bool late = iWaitStart != -1 && static_cast<std::int32_t>(ready - iWaitStart) > 3;
+	const int transit = paths.Transit(centralClient);
+	timing.Update(transit, ready, late,
+		Application.iGameTickDelay, pParent->ControlRate, iTargetFPS == DefaultTargetFPS ? 0 : iTargetFPS);
+	if (C4NetworkTest::RelayPort) C4NetworkTest::OnReady(ready, iWaitStart, transit);
 }
 
 void C4GameControlNetwork::HandlePacket(char cStatus, const C4PacketBase *pPacket, C4Network2IOConnection *pConn)
@@ -652,6 +659,7 @@ void C4GameControlNetwork::ClearCtrl(int32_t iBeforeTick) // by main thread
 {
 	// lock
 	CStdLock CtrlLock(&CtrlCSec);
+	if (iBeforeTick == -1) waitingForTick = -1;
 	// clear all old control
 	C4GameControlPacket *pCtrl = pCtrlStack, *pLast = nullptr;
 	while (pCtrl)
@@ -676,10 +684,10 @@ void C4GameControlNetwork::ClearCtrl(int32_t iBeforeTick) // by main thread
 
 void C4GameControlNetwork::CheckCompleteCtrl(bool fSetEvent) // by both
 {
+	CStdLock CtrlLock(&CtrlCSec);
 	// only when running (client list may be invalid)
 	if (!fRunning || !fEnabled) return;
 
-	CStdLock CtrlLock(&CtrlCSec);
 	CStdLock ClientLock(&ClientsCSec);
 
 	for (;;)
@@ -697,7 +705,7 @@ void C4GameControlNetwork::CheckCompleteCtrl(bool fSetEvent) // by both
 			// own control not ready?
 			if (fActivated && iControlSent <= iControlReady) break;
 			// no clients? no need to pack more than one tick into the future
-			if (!pClients && Game.Control.ControlTick <= iControlReady) break;
+			if (!pClients && currentTick <= iControlReady) break;
 			// stop packing?
 			if (iStopTick >= 0 && iControlReady + 1 >= iStopTick) break;
 			// central mode and not host?
@@ -711,13 +719,23 @@ void C4GameControlNetwork::CheckCompleteCtrl(bool fSetEvent) // by both
 			break;
 		// ok, control for this tick is ready
 		iControlReady++;
-		// set event, yield
-		if (fSetEvent && Game.GameGo && iControlReady >= Game.Control.ControlTick)
-			Application.NextTick(true);
+		// Wake the event loop only for a tick it actually blocked on. On Unix
+		// NextTick alone cannot interrupt poll(). Recheck on the main thread
+		// in case the regular timer already advanced the game.
+		if (fSetEvent && waitingForTick >= 0 && iControlReady >= waitingForTick)
+		{
+			Application.InteractiveThread.ExecuteInMainThread([tick = waitingForTick]
+			{
+				if (Game.IsRunning && Game.GameGo && Game.Control.isNetwork() &&
+					Game.Control.Network.IsRunning() && Game.Control.ControlTick == tick)
+					Application.NextTick(false);
+			});
+			waitingForTick = -1;
+		}
 	}
 	// clear old ctrl
-	if (Game.Control.ControlTick >= C4ControlBacklog)
-		ClearCtrl(Game.Control.ControlTick - C4ControlBacklog);
+	if (currentTick >= C4ControlBacklog)
+		ClearCtrl(currentTick - C4ControlBacklog);
 	// target ctrl tick to reach?
 	if (iControlReady < iTargetTick &&
 		(!fActivated || iControlSent > iControlReady) &&
@@ -749,8 +767,7 @@ C4GameControlPacket *C4GameControlNetwork::PackCompleteCtrl(int32_t iTick)
 	if (pClient)
 	{
 		// async mode: wait n extra frames for slow clients
-		const int iMaxWait = Game.Control.ControlRate * (Config.Network.AsyncMaxWait * 1000) / iTargetFPS;
-		if (eMode != CNM_Async || iWaitStart == -1 || timeGetTime() <= iWaitStart + iMaxWait)
+		if (eMode != CNM_Async || iWaitStart == -1 || static_cast<std::uint32_t>(timeGetTime() - iWaitStart) <= asyncWaitMs)
 			return nullptr;
 	}
 
@@ -783,6 +800,7 @@ C4GameControlPacket *C4GameControlNetwork::PackCompleteCtrl(int32_t iTick)
 
 void C4GameControlNetwork::AddSyncCtrlToQueue(const C4Control &Ctrl, int32_t iTick) // by main thread
 {
+	CStdLock CtrlLock(&CtrlCSec);
 	// search place in queue. It's vitally important that new packets are placed
 	// behind packets for the same tick, so they will be executed in the right order.
 	C4GameControlPacket *pAfter = nullptr, *pBefore = pSyncCtrlQueue;
@@ -800,14 +818,20 @@ void C4GameControlNetwork::AddSyncCtrlToQueue(const C4Control &Ctrl, int32_t iTi
 
 void C4GameControlNetwork::ExecQueuedSyncCtrl() // by main thread
 {
+	// CheckCompleteCtrl reads the head under CtrlCSec. Protect mutations
+	// without holding the network lock while executing game code.
+	const auto pop = [this]
+	{
+		CStdLock CtrlLock(&CtrlCSec);
+		auto packet = pSyncCtrlQueue;
+		pSyncCtrlQueue = packet->pNext;
+		delete packet;
+	};
 	// security
 	while (pSyncCtrlQueue && pSyncCtrlQueue->getCtrlTick() < pParent->ControlTick)
 	{
 		pParent->GetLogger()->error("Fatal: got sync control to execute for ctrl tick {}, but already in ctrl tick {}!", pSyncCtrlQueue->getCtrlTick(), pParent->ControlTick);
-		// remove it
-		C4GameControlPacket *pPkt = pSyncCtrlQueue;
-		pSyncCtrlQueue = pPkt->pNext;
-		delete pPkt;
+		pop();
 	}
 	// nothing to do?
 	if (!pSyncCtrlQueue || pSyncCtrlQueue->getCtrlTick() > pParent->ControlTick)
@@ -818,10 +842,7 @@ void C4GameControlNetwork::ExecQueuedSyncCtrl() // by main thread
 	{
 		// execute it
 		pParent->ExecControl(pSyncCtrlQueue->getControl());
-		// remove the packet
-		C4GameControlPacket *pPkt = pSyncCtrlQueue;
-		pSyncCtrlQueue = pPkt->pNext;
-		delete pPkt;
+		pop();
 	} while (pSyncCtrlQueue && pSyncCtrlQueue->getCtrlTick() == pParent->ControlTick);
 	// refresh copy of client list
 	CopyClientList(Game.Clients);

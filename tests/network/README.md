@@ -1,0 +1,175 @@
+# LegacyClonk network performance
+
+LegacyClonk runs the same game on each machine. In the default decentralized mode, every active player must supply a control packet for the next control tick, even when nobody presses a key. At the standard 28 ms step, the target is **35.7 simulation updates per second**. A peer can have good average ping and still regularly miss these deadlines.
+
+## What to try when playing
+
+* Use the decentralized mode with direct UDP connections where possible. If two clients cannot connect to each other, the host can forward their messages.
+* **Control rate 1** sends input each simulation frame. This is the new default for hosts without an explicit setting. An existing host can select it in the lobby. Rate 2 batches two steps and may be useful when packet rate is constrained. All players follow the host's rate.
+* **SmoothNetworkMotion** in the Graphics section enables a second draw when there is time. Set it to false to compare presentation costs on slower machines. This is local to each player.
+* Type `/chart timing` in the in-game chat to see recent step and draw rates, P99 and maximum step gaps, hitch count, steps that waited on controls, control rate and input lead. This local command reports up to 180 completed intervals, about five seconds. The usual `/chart` still opens the graphs.
+* The connection display's `l` counter reports UDP fragments requested in the last statistics interval, about one second. A retry can count the same fragment twice. A successful backup can hide a drop from the receiver entirely.
+* A client running an older engine still makes its own timing decisions. For the full effect use updated builds throughout the session. The packet format and synchronized game rules are unchanged.
+
+## Approaches ranked by expected return on effort
+
+The ranking favors a reduction in visible pauses and input delay with low risk to saved games, replays and multiplayer synchronization. Each approach needs a test that can distinguish better pacing from a deeper input queue.
+
+| Rank | Approach | Return and cost | Decision |
+| --- | --- | --- | --- |
+| 1 | Wake on the missing tick, send controls ahead using the actual route, sample keys before sending | High return for occasional and sustained jitter at modest engineering cost. Every extra buffered frame costs 28 ms. | Implemented and measured first. |
+| 2 | Reduce ordered background traffic, tolerate reordering, retry loss promptly, send limited backup copies | High return on lossy links. Requires careful duplicate handling, bandwidth limits and tests under loss. | Implemented using existing UDP sequence numbers. |
+| 3 | Draw motion between simulation updates | Helps display cadence even on good links. Costs GPU time and can delay the displayed end of a movement by half a step. | Implemented with a time budget and a local switch. |
+| 4 | Predict selected local actions | Useful on high-latency routes. Requires reconciliation for movement, digging, attachments and script effects. | A possible next step if responsiveness is still limited after measuring actual play. |
+| 5 | Restore and replay the whole simulation when a prediction is wrong | Largest potential latency reduction and highest cost. Terrain, scripts, physics, RNG, object lifetimes, audio and network side effects all need explicit treatment. | Deferred. The benchmark can test synchronization, but restoring recent state and replaying several ticks inside one step has yet to be demonstrated. |
+
+[Deterministic Lockstep](https://gafferongames.com/post/deterministic_lockstep/) describes buffering inputs indexed by tick and redundant delivery over UDP. Riot's [Gameplay Consistency Update](https://playvalorant.com/en-us/news/game-updates/valorant-gameplay-consistency-update/) discusses recovering from jitter without keeping excess delay. [RFC 3550 §6.4.1](https://www.rfc-editor.org/rfc/rfc3550.html#section-6.4.1) describes tracking variation in packet spacing. Here the reference interval comes from the game tick and control rate, so no remote clock synchronization is needed.
+
+[QUIC loss detection](https://www.rfc-editor.org/rfc/rfc9002.html#section-6) illustrates why reordering and lost recovery traffic need separate treatment. The engine retains its own protocol and uses a short reordering window and bounded exponential backoff. [Fix Your Timestep!](https://gafferongames.com/post/fix_your_timestep/) explains interpolation between known states. [Factorio's latency hiding](https://www.factorio.com/blog/post/fff-302) and [GGPO](https://www.ggpo.net/) describe the additional prediction and state-management work in the last two options.
+
+## Measured results
+
+These are individual local runs on Apple Silicon with two real macOS engine processes, Lava Caves, decentralized controls, seed 7, 60 warmup frames and 600 measured steps. The baseline uses the original scheduling with test instrumentation. The middle row in each group keeps the original control rate and was measured before the last refinements to UDP retries and backup duration. The last row uses the final build and new default. Each column gives the worse of the two peers. Times are milliseconds. A hitch is an interval longer than 42 ms.
+
+| Network | Build and rate | Steps/s | P99 gap | Max gap | Hitches | P95 queued input |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 70 ms RTT | Baseline, 2 | 28.02 | 84.36 | 113.16 | 135 | 112.58 |
+| 70 ms RTT | Updated, 2 | 35.71 | 30.43 | 35.21 | 0 | 86.45 |
+| 70 ms RTT | Updated, 1 | 35.72 | 30.15 | 30.23 | 0 | 58.21 |
+| 96 ms RTT, higher jitter | Baseline, 2 | 24.91 | 112.61 | 141.25 | 161 | 168.04 |
+| 96 ms RTT, higher jitter | Updated, 2 | 35.70 | 30.47 | 37.35 | 0 | 113.52 |
+| 96 ms RTT, higher jitter | Updated, 1 | 35.71 | 30.14 | 34.76 | 0 | 85.82 |
+| 70 ms RTT, 2% loss | Baseline, 2 | 28.01 | 139.94 | 1093.16 | 90 | 195.62 |
+| 70 ms RTT, 2% loss | Updated, 2 | 35.24 | 31.82 | 148.89 | 2 | 86.05 |
+| 70 ms RTT, 2% loss | Updated, 1 | 35.37 | 30.88 | 122.12 | 3 | 85.36 |
+
+These headless results measure queuing to execution. Use the windowed keyboard test below to include event handling and drawing. The relay counted 1,265 datagrams on the original clean WAN run and 909 at the same rate after the update. The new default sent 1,616. With protection active on the lossy path, the new default sent 3,012 datagrams, including 1,392 repeats. The seed fixes a sequence of random decisions, so changing traffic changes which messages are lost. The three loss runs dropped 29, 35 and 69 datagrams respectively. These measurements include startup and shutdown traffic. Expect variation between runs and on the public Internet.
+
+The targeted recovery test dropped a control and the first request for its replacement. In a separate pair of 290-step runs, the worst gap went from 243.78 ms with a 120 ms initial retry to 154.09 ms with the short retry. The client reported two requested fragments, counting both attempts to recover the same packet.
+
+On the updated build, a 70 ms RTT windowed comparison with SDL input kept both players at 35.7 steps/s with zero hitches. Smoothing raised the slower player's draw rate from 35.7 to 71.0 draws/s and reduced the worse P99 draw gap from 33.85 to 21.54 ms. With smoothing on, P95 was 71.65 ms to execute a key, 75.72 ms to finish the first draw and 92.25 ms to finish a draw at the current position. Those keys were scheduled 12 ms into a step.
+
+A second comparison used the Track scenario, 750 measured steps, 70 ms RTT and key events at varying offsets within each step. The reported pixel distance is the largest change along either axis among objects visible in two consecutive draws. Both peers stayed synchronized with zero simulation hitches. These measurements stop at the game's drawing code.
+
+| Smoothing | Draws/s with movement | P95 distance (px) | P99 draw gap (ms) | P95 key to execution (ms) | P95 key to first draw (ms) | P95 key to full draw (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Off | 35.71 | 6 | 34.58 | 83.04 | 86.24 | 86.24 |
+| On | 71.38 | 3 | 19.53 | 82.69 | 85.63 | 100.30 |
+
+## Where the stalls came from
+
+* The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
+* A ready control could set a flag while the Unix main loop was blocked in `poll`. Missing a deadline by a few milliseconds could cost an entire frame. The main thread now arms a wakeup for the specific missing tick under the control lock. Completion posts a main-thread event and checks that the same tick is still blocked. SDL input arriving during the wait is collected before the next update.
+* [The input scheduler](../../src/C4ControlTiming.h) considers the slowest active direct peer, the full host round trip for a central client and a conservative estimate for forwarding. A first measured ping primes the estimate. Variation in control readiness and repeated misses can increase the lead. A stable lower delay allows the lead to shrink, with faster recovery from large overshoots. Racing to catch up with an intentional buffer would undo its benefit.
+* The reliable UDP stream delivers packets in sequence. A lost file-status reply can therefore delay movement. Polling for all file statuses now runs on demand for downloads or a visible progress display. Status changes and new connections still trigger updates.
+* A newer cumulative acknowledgment can overtake an older request for the same fragment. The sender now ignores already acknowledged requests. For an outstanding gap the receiver allows 12 ms for reordering and requests any missing fragments. It retries a single small gap once after 32 ms in case the request itself was lost. Further retries start at 120 ms and back off to the one-second heartbeat. If unacknowledged traffic goes quiet for 90 ms the sender announces its sequence number once. This can reveal a lost final packet even when there is no later data.
+* [Backup copies](../../src/C4DatagramTiming.h) start after a retransmission request. They reuse the original sequence number after 10 ms. The receiver's existing deduplication keeps each command single. Protection lasts eight seconds after an isolated incident. Further incidents during protection or within eight seconds of expiry extend it to 60 seconds. It covers packets up to 128 bytes, with a sustained limit of 40 copies per second per peer and room for a three-packet burst. It stops when the acknowledgment backlog grows. A first loss or a longer outage can still stall lockstep.
+* [Motion smoothing](../../src/C4Presentation.h) uses the last completed movement and camera adjustment. It draws halfway between known positions on the simulation tick, then the current position half a step later. It rounds to whole pixels and skips large jumps above 12 pixels per axis, parallax layers, contained objects and static backgrounds. It never advances game logic or predicts actions. The cost is up to half a step of visual delay for interpolated motion. The extra draw yields to simulation and network events, skips late deadlines and backs off on repeated slow draws. Menus, fast-forward, single-player and replay retain normal pacing.
+
+## Remaining hitches and possible follow-up work
+
+The current stopping point favors responsive controls on typical connections. An occasional late tick alone is a poor reason to add another 28 ms to every input. Revisit these cases if they occur frequently during actual play.
+
+| What the player sees | How to check it | Possible next step |
+| --- | --- | --- |
+| An isolated pause after a clean period or when both copies are lost | Run `--profile loss --scenario track --frames 2000 --seed 19` and repeat with seed 83. Inspect the longest gap, control readiness and requested fragments. | If losses cluster, experiment with spacing backup copies using measured jitter. Compare packet counts and P95 input delay as well as hitch count. Longer bursts can take both copies regardless of spacing. |
+| One long pause when a repair request also gets lost | Run `--profile recovery`. It drops a host control and the first request to resend it. | If the short retry is insufficient, measure time to repair per route and try an RTT-based retry deadline with a cap. Avoid multiplying requests during a sustained outage. |
+| A few uneven steps after a sudden route change | Run `--profile step --frames 900` and look for the input lead to rise and fall again. | Compare a short rolling percentile of late arrivals with the current jitter estimate. Include the delay after recovery in the comparison. |
+| Draw gaps while controls were ready early | Compare `--scenario track --sweep-keys` with and without `--no-smoothing`. Inspect work time, presentation intervals and the motion plot. | Profile rendering and display synchronization on the affected hardware. The benchmark cannot measure physical display timing. |
+| A distant player sees steady motion but still feels input lag | Run `--profile distant --scenario track --sweep-keys`. Compare key-to-execution delay with key-to-draw delay. | Prototype visual prediction for unobstructed local walking only. Cancel on contacts, digging, attachments or script-driven motion. Measure correction distances and verify state with prediction enabled on only one peer before expanding its scope. |
+
+Full rollback would first need an inexpensive snapshot that restores terrain, objects, scripts and randomness, followed by deterministic replay without duplicate sound, UI or network effects. Prove that replay fits inside one step on a busy map before considering it for online play.
+
+## Reproduce a network game locally
+
+These commands use the macOS workspace's `./build.sh` and `./run.sh` launchers, the installed Lava Caves scenario and Python 3.9 or newer. From the repository root, run the fast tests and a two-player game.
+
+```sh
+./build.sh
+python3 -B -m unittest discover -s tests/network
+c++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/network/test_timing.cpp -o /tmp/lc-test-timing
+/tmp/lc-test-timing
+python3 -B tests/network/netbench.py --profile wan --frames 600 --warmup 60 \
+  --max-p99-ms 36 --max-input-ms 65
+```
+
+After the first build, you can also run the two fast suites with CTest. They work without a display or network access. The Python suite is registered when Python 3.9 or later is available.
+
+```sh
+cmake -S . -B mac-local/build/engine -DUSE_TESTS=ON
+./build.sh
+ctest --test-dir mac-local/build/engine --output-on-failure
+```
+
+The driver launches the actual game once per player through `./run.sh`. Each process gets a temporary player, configuration, log, extraction directory, network workspace and loopback UDP address. The lobby is local. The driver disables discovery, public registration, UPnP and the puncher. `LC_NET_TEST` enables the fixed scenario seed, scripted inputs, loopback bindings, trace and automatic shutdown only in those processes.
+
+This follows the approach of [Unreal's network emulation](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-network-emulation-in-unreal-engine) and the [GameNetworkingSockets simulation options](https://github.com/ValveSoftware/GameNetworkingSockets/blob/master/include/steam/steamnetworkingtypes.h). Real engine processes run locally with packet impairment between them. The relay needs permission to bind IPv6 loopback sockets. No system-wide network settings are changed.
+
+Every run prints a new temporary directory. To retain a named result, pass `--out` with a **new** directory. Logs can contain local paths and game identifiers. Keep them out of source control.
+
+| Profile | Simulated conditions |
+| --- | --- |
+| `lan` | No added delay |
+| `wan` | 35 ± 7 ms each way, about 70 ms RTT |
+| `asymmetric` | 60 ± 5 ms outbound from the host, 10 ± 5 ms back |
+| `jitter` | 48 ± 20 ms each way |
+| `distant` | 95 ± 18 ms each way |
+| `loss` | WAN with 2% independent datagram loss |
+| `reorder` | WAN with independent delivery order |
+| `recovery` | Drop one host control and its first repair request |
+| `stale` | Drop one host control and delay its first repair request until a later acknowledgment overtakes it |
+| `burst` | Block host traffic for 6 ms every 32 controls |
+| `step` | Switch from WAN to distant for 100 controls, then back |
+| `mixed` | One remote player on WAN, everyone else on LAN |
+
+Delays are uniform within the indicated range. The relay preserves packet order per direction except in `reorder` and for the delayed request in `stale`. Timed faults start on the first control covering a frame at least 16 steps after warmup. The summary records its number as `fault_control`. With more than two players the timed faults affect the host and first client. The seed fixes the random choices per link. OS scheduling, message order, loading time and timer coalescing can still change individual samples.
+
+### Other useful runs
+
+```sh
+python3 -B tests/network/netbench.py --profile jitter --rate 2 --seed 19
+python3 -B tests/network/netbench.py --profile mixed --players 3
+python3 -B tests/network/netbench.py --profile wan --players 3 --via-host
+python3 -B tests/network/netbench.py --profile wan --players 4 --mode 1
+python3 -B tests/network/netbench.py --profile wan --players 4 --scenario track --frames 2000
+python3 -B tests/network/netbench.py --profile asymmetric
+python3 -B tests/network/netbench.py --profile reorder
+python3 -B tests/network/netbench.py --profile recovery --max-gap-ms 320
+python3 -B tests/network/netbench.py --profile loss --frames 1200
+python3 -B tests/network/netbench.py --profile step --frames 900
+python3 -B tests/network/netbench.py --profile wan --keyboard --no-smoothing
+python3 -B tests/network/netbench.py --profile wan --keyboard --smooth-host
+python3 -B tests/network/netbench.py --profile wan --scenario track --sweep-keys --frames 750 \
+  --min-motion-fps 55
+python3 -B tests/network/netbench.py --profile wan --keyboard --min-present-fps 55 \
+  --max-p99-present-ms 30 --max-input-draw-ms 90
+```
+
+Use `--mode 0` for decentralized, `--mode 1` for central and `--mode 2` for experimental asynchronous controls. `--via-host` blocks direct client-to-client traffic. A relative `--scenario` is resolved in the game data directory. Choose a scenario that can start the requested number of players automatically. Use enough frames for the fault to occur, particularly at higher control rates.
+
+The default Lava Caves scenario includes hazards and can eliminate players. For longer tests, `--scenario track` copies [a controlled scenario](Track.c4s/) into the host's test directory. It uses the installed object definitions, flat ground and 80 objects moving continuously above the players. The clients receive it over the test connection. Set `--keyboard` to see the motion in each game window. The scenario and movement sequence are fixed. `--seed` changes the network impairment.
+
+### Compare changes
+
+Save two runs to different directories. This example compares control rates with the same build. To compare builds, use identical arguments and rebuild between runs. The comparison reads the saved logs, checks synchronization again, and overlays the per-player traces at matching frame numbers. It rejects different scenarios, player counts, network conditions, seeds or sample windows. A rate or smoothing difference is shown in the report.
+
+```sh
+python3 -B tests/network/netbench.py --profile wan --rate 2 --out /tmp/lc-before
+python3 -B tests/network/netbench.py --profile wan --rate 1 --out /tmp/lc-after
+python3 -B tests/network/compare.py /tmp/lc-before /tmp/lc-after
+```
+
+For code changes, first run CTest or both fast suites. Follow with WAN, jitter and LAN runs. Check `reorder`, `recovery` and `stale` after transport changes. Use `--keyboard --smooth-host` after rendering changes to verify that peers with different drawing settings stay synchronized. Use another seed and a longer run for random loss. Do not compare tests that lost a player, even if the remaining game looks smooth.
+
+### Inspect results
+
+* **report.html** is a standalone interactive timeline. It opens at the longest interval. Move the pointer or use the slider and Next hitch to inspect the same simulation frame on every machine.
+* **summary.json** contains peer percentiles, input counts, lead distribution, waits, traffic, drops and retransmissions. The peer field `requested_fragments` sums requests reported by the game's completed statistics intervals, including retries. The relay counts actual drops independently. **timeline.csv** holds per-step samples. **Host.log**, **Client.log** and any additional client logs contain the engine output and raw trace.
+* Each step spans two successive advances of the simulation. A repeated attempt to advance is a wait. A hitch is a gap above 1.5 times the configured step, normally 42 ms. Averages alone can conceal a one-second freeze, so inspect the maximum as well as P99.
+* `ready_ms` is the signed time when all required controls became available relative to the first attempt at the tick. A negative value means they were early. For a late control, `resume_ms` measures the time until consumption. Large gaps with early controls point to local scheduling or processing. Check `work_ms`, which includes drawing in a graphical run.
+* Headless runs measure the time from queuing a player command to its actual execution. `--render` opens game windows. `--keyboard` schedules press and release events for each game's own SDL queue 12 ms after a step begins. `--sweep-keys` varies the requested delay from 1 to 27 ms over 27 inputs at the standard game speed. Both modes time from the actual SDL event, including any subsequent event handling. Hardware input, display scanout and real Internet routing are outside this test.
+* In windowed runs `input_draw_p95_ms` measures from each local event to the first completed draw after execution. `input_full_draw_p95_ms` waits for a draw without interpolation. An action can be blocked by terrain or game logic, so a completed draw does not guarantee a visible change.
+* `motion_fps` counts draws per second in which at least one visible object's drawing position changed. `motion_p95_px` is the P95 of the largest change along either axis between consecutive draws. Both measurements use world coordinates after interpolation, excluding camera movement, newly visible objects, static backgrounds, parallax layers and contained objects. These measurements sample the engine's drawing coordinates. For a meaningful `--min-motion-fps` threshold, use a scenario with continuous motion such as Track.
+* The driver checks every sampled frame for active players, matching control ticks, RNG counts, object counts, aggregate crew position and an ordered checksum of object positions, velocities, actions and energy. It also checks particle counts, terrain movement and spatial index counters. It compares executed command sequences and requires the queued local inputs to execute. These checks cover selected simulation state. They cannot detect every possible divergence in terrain or script memory.
+
+A failed engine, missing sample, divergence or missed threshold returns a nonzero exit status. Thresholds apply to **each** peer. Use `--max-p99-ms`, `--max-gap-ms`, `--max-hitches` and `--max-input-ms` (P95) for simulation. Set presentation budgets with `--min-present-fps`, `--max-p99-present-ms` and `--max-input-draw-ms` (P95). Compare the same scenario, mode, rate, seed, warmup and frame count, and run comparisons sequentially on a quiet machine. Always check input delay alongside smoothness.
