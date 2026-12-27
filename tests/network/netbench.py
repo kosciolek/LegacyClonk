@@ -121,16 +121,14 @@ class Link:
             if now - self.started < self.direct_after:
                 self.blocked += 1
                 return None
+        control = False
         if len(data) >= 14 and data[0] == 4:
             nr, start = struct.unpack_from("=II", data, 1)
+            control = start == nr and (data[13] == 0x40 or (not from_host and forwarded_control(data[13:])))
             if (from_host, nr) in self.seen:
                 self.repeated += 1
             elif start == nr:
                 self.types[hex(data[13])] += 1
-                if self.direct_after and (data[13] == 0x40 or (not from_host and forwarded_control(data[13:]))):
-                    self.direct_senders.add(from_host)
-                    if self.first_direct_s is None:
-                        self.first_direct_s = round(now - self.started, 3)
                 if from_host and data[13] == 0x40:  # PID_Control
                     self.controls += 1
                     if self.profile in ("recovery", "stale") and self.controls == self.trigger:
@@ -151,6 +149,13 @@ class Link:
         if (from_host and now < self.burst_end) or self.rng.random() < self.loss:
             self.dropped += 1
             return None
+        if control:
+            # A working host route can otherwise hide an unused peer link.
+            # Count only packets that make it through the relay, including
+            # a successful repeat when the original was dropped.
+            self.direct_senders.add(from_host)
+            if self.direct_after and self.first_direct_s is None:
+                self.first_direct_s = round(now - self.started, 3)
         if self.profile == "step" and self.trigger <= self.controls < self.trigger + 100:
             return 95 + self.rng.uniform(-18, 18)
         delay = self.delay
@@ -158,9 +163,9 @@ class Link:
             delay += 25 if from_host else -25
         return delay + self.rng.uniform(-self.jitter, self.jitter)
 
-    def validate(self, measured_controls=None):
-        if self.direct_after and len(self.direct_senders) != 2:
-            raise ValueError("both clients must resume direct controls after the block, try more frames")
+    def validate(self, measured_controls=None, require_direct=False):
+        if (self.direct_after or require_direct) and len(self.direct_senders) != 2:
+            raise ValueError("expected direct controls in both directions, try more frames")
         if self.profile in TIMED_FAULTS and measured_controls is not None:
             end = self.trigger + (100 if self.profile == "step" else 0)
             if end > measured_controls:
@@ -630,7 +635,8 @@ def run(args, out):
         raise ValueError("fault occurred before measurement, specify the host rate")
     for (a, b), link in links.items():
         try:
-            link.validate(math.ceil(last / rate))
+            direct = mode == 0 and (a == 0 or not args.via_host)
+            link.validate(math.ceil(last / rate), require_direct=direct)
         except ValueError as exc:
             raise ValueError(f"{roles[a]}-{roles[b]}: {exc}") from exc
     timelines = {role: [] for role in roles}

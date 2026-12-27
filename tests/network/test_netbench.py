@@ -47,6 +47,23 @@ class SuiteTests(unittest.TestCase):
 
 
 class LinkTests(unittest.TestCase):
+    def test_direct_group_run_needs_controls_in_both_directions(self):
+        link = netbench.Link("wan", 9)
+        control = struct.pack("=BIIIB", 4, 1, 1, 1, 0x40)
+        link.delay_ms(control, True)
+        # A connection or forwarded game can still work without this path.
+        link.delay_ms(b"handshake", False)
+        link.validate()
+        with self.assertRaisesRegex(ValueError, "direct"):
+            link.validate(require_direct=True)
+        link.loss = 1
+        self.assertIsNone(link.delay_ms(control, False))
+        with self.assertRaisesRegex(ValueError, "direct"):
+            link.validate(require_direct=True)
+        link.loss = 0
+        link.delay_ms(control, False)
+        link.validate(require_direct=True)
+
     def test_guest_sends_its_control_to_host_inside_a_forward_request(self):
         # A three-player packet excluding the already connected second guest.
         guest = bytes.fromhex("04 01 01 02 04 40 01 00 ff")
