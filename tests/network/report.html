@@ -44,7 +44,7 @@ footer{padding-bottom:24px} #info{overflow-wrap:anywhere}
 <div class="scroll"><table id="detail"></table></div>
 <div id="plots"></div>
 </section>
-<footer>Each row covers the step from the selected frame to the next. Negative readiness means the controls arrived early. Resume time runs from a late control becoming ready to the game consuming it. Input delay ends at execution. First draw and full draw measure from the same input to the next completed draw and the next draw without interpolation. These times exclude display latency. Traffic includes startup and shutdown.</footer>
+<footer>Each row covers the step from the selected frame to the next. A hitch with a wait had at least one blocked attempt to advance. Rendering or scheduling can also contribute to the gap. Negative readiness means the controls arrived early. Resume time runs from a late control becoming ready to the game consuming it. Input delay ends at execution. First draw and full draw measure from the same input to the next completed draw and the next draw without interpolation. These times exclude display latency. Traffic includes startup and shutdown.</footer>
 </main>
 <script>
 "use strict";
@@ -82,9 +82,9 @@ function table(id, headings, rows) {
         row("td", ["<span style='color:" + colors[i] + "'>● &nbsp;" + roles[i] + "</span>", ...r])).join("");
 }
 const sampling = Object.values(run.peers).some(s => s.deferred_sends);
-table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches","Waits","P95 input (ms)",
+table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches (>" + hitch + " ms)","With wait","Steps with waits","P95 input (ms)",
     ...(sampling ? ["Deferred sends","With input"] : [])],
-    Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.waits,s.input_p95_ms,
+    Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.hitches_with_wait,s.waits,s.input_p95_ms,
         ...(sampling ? [s.deferred_sends,s.deferred_inputs] : [])]));
 const motion = Object.values(run.peers).some(s => s.motion_fps != null);
 if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (ms)","P95 full draw (ms)",

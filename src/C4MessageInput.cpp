@@ -703,8 +703,9 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 			const auto stats = Game.pNetworkStatistics->frames.Measure(Application.iGameTickDelay);
 			LogNTr("Last {} steps, {:.1f} steps/s, {:.1f} draws/s, P99 {} ms, max {} ms",
 				stats.steps, stats.stepsPerSecond, stats.drawsPerSecond, stats.p99Ms, stats.maxMs);
-			LogNTr("{} hitches, {} steps waiting for controls, rate {}, lead {} frames",
-				stats.hitches, stats.waits, Game.Control.ControlRate, Game.Control.Network.getControlPreSend());
+			LogNTr("Hitches (>{} ms) {} total, {} with a control wait. Waited on {}/{} steps. Rate {}, lead {} frames.",
+				1.5 * Application.iGameTickDelay, stats.hitches, stats.hitchesWithWait, stats.waits, stats.steps,
+				Game.Control.ControlRate, Game.Control.Network.getControlPreSend());
 			return true;
 		}
 		return Game.ToggleChart();

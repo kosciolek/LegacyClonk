@@ -387,6 +387,7 @@ def summarize(trace, first, last, timeline=None):
         p50_ms=percentile(intervals, .50), p95_ms=percentile(intervals, .95),
         p99_ms=percentile(intervals, .99), max_ms=round(max(intervals), 2),
         hitches=sum(d > threshold for d in intervals), waits=len(waits),
+        hitches_with_wait=sum(s.gap_ms > threshold and s.waits > 0 for s in samples.values()),
         wait_retries=sum(waits.values()), inputs=len(delays),
         deferred_sends=sum(s.sample_ms is not None for s in samples.values()),
         deferred_inputs=deferred_inputs,

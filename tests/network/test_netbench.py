@@ -508,8 +508,21 @@ NET,tick,102000,103000,4,3,1,0,1,2,7,9,10,1
         self.assertEqual(stats["p99_ms"], 46)
         self.assertEqual(stats["waits"], 1)
         self.assertEqual(stats["hitches"], 1)
+        self.assertEqual(stats["hitches_with_wait"], 1)
         self.assertEqual(stats["input_p95_ms"], 57)
         self.assertAlmostEqual(stats["fps"], 29.41, places=2)
+
+    def test_only_hitches_on_a_waiting_step_count_as_both(self):
+        data = netbench.read_trace("""NET,settings,1,0,20
+NET,tick,0,200,1,1,1,0,1,2,7,9,10,1
+NET,tick,20000,21000,1,1,1,0,1,2,7,9,10,1
+NET,tick,30000,31000,2,2,1,0,1,2,7,9,10,1
+NET,tick,61000,62000,3,3,1,0,1,2,7,9,10,1
+""")
+        stats = netbench.summarize(data, 1, 3)
+        self.assertEqual(stats["waits"], 1)
+        self.assertEqual(stats["hitches"], 1)
+        self.assertEqual(stats["hitches_with_wait"], 0)
 
     def test_no_success_from_disconnected_or_desynced_clients(self):
         trace = "NET,tick,1000,1100,1,1,1,0,1,2,7,9,10,1\n"

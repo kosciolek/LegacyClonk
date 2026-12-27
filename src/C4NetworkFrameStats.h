@@ -18,7 +18,7 @@ class C4NetworkFrameStats
 public:
 	struct Summary
 	{
-		unsigned steps{}, waits{}, hitches{};
+		unsigned steps{}, waits{}, hitches{}, hitchesWithWait{};
 		std::uint32_t p99Ms{}, maxMs{};
 		double stepsPerSecond{}, drawsPerSecond{};
 	};
@@ -54,7 +54,11 @@ public:
 			total += step.gap;
 			draws += step.draws;
 			result.waits += step.waited;
-			result.hitches += 2ull * step.gap > 3ull * frameMs;
+			if (2ull * step.gap > 3ull * frameMs)
+			{
+				++result.hitches;
+				result.hitchesWithWait += step.waited;
+			}
 		}
 		if (total)
 		{
