@@ -157,6 +157,13 @@ Every run prints a new temporary directory. To retain a named result, pass `--ou
 
 Delays are uniform within the indicated range. The relay preserves packet order per direction except in `reorder` and for the delayed request in `stale`. Timed faults start on the first control covering a frame at least 16 steps after warmup. The summary records its number as `fault_control`. With more than two players the timed faults affect the host and first client. The seed fixes the random choices per link. OS scheduling, message order, loading time and timer coalescing can still change individual samples.
 
+For a custom connection, use `--link RTT_MS JITTER_MS LOSS_PCT` in place of a preset. The relay halves the round trip, varies each direction independently by up to the jitter value and drops packets at the requested percentage. A jitter value larger than half the round trip would give negative delays. This example reproduces the 50 ms row of the two-player table with 19–31 ms each way and no loss.
+
+```sh
+python3 -B tests/network/netbench.py --link 50 6 0 --scenario track --sweep-keys \
+  --seed 23 --frames 530 --warmup 60 --max-p99-ms 36 --max-input-draw-ms 82
+```
+
 ### Other useful runs
 
 ```sh

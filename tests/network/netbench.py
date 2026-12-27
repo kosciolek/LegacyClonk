@@ -45,6 +45,23 @@ PROFILES = {
 }
 
 
+def custom_profile(rtt, jitter, loss_percent):
+    if not math.isfinite(rtt) or not 0 <= jitter <= rtt / 2:
+        raise ValueError("use a finite RTT and one-way jitter between zero and half the RTT (ms)")
+    if not 0 <= loss_percent < 100:
+        raise ValueError("use a loss percentage from zero to less than 100")
+
+    # Keep every parameter in the comparison key. Avoid rounding
+    # fractional jitter or loss to the same name as a different link.
+    def label(value):
+        return str(float(value)).removesuffix(".0") if value else "0"
+
+    name = f"rtt-{label(rtt)}-jitter-{label(jitter)}"
+    if loss_percent:
+        name += f"-loss-{label(loss_percent)}"
+    return name, (rtt / 2, jitter, loss_percent / 100)
+
+
 def route_profile(profile, a, b):
     if profile == "mixed":
         return "wan" if 1 in (a, b) else "lan"
@@ -590,7 +607,7 @@ def run(args, out):
         raise ValueError("expected local movement inputs from every player")
     if args.render and not all(s["present_fps"] for s in stats.values()):
         raise ValueError("no rendered frame timings")
-    result = dict(profile=args.profile, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
+    result = dict(profile=args.profile, link=args.link, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
                   frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
                   sweep_keys=args.sweep_keys,
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
@@ -611,7 +628,10 @@ def failures(peers, limits):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=[*PROFILES, "mixed"], default="wan")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--profile", choices=[*PROFILES, "mixed"], help="network preset (default wan)")
+    profile.add_argument("--link", type=float, nargs=3, metavar=("RTT_MS", "JITTER_MS", "LOSS_PCT"),
+                         help="custom round trip, uniform one-way jitter (+/- ms) and percent packet loss")
     parser.add_argument("--players", type=int, choices=range(2, 5), default=2)
     routing = parser.add_mutually_exclusive_group()
     routing.add_argument("--via-host", action="store_true", help="block direct connections between clients")
@@ -640,6 +660,14 @@ def main():
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
+    if args.link:
+        try:
+            args.profile, settings = custom_profile(*args.link)
+        except ValueError as exc:
+            parser.error(str(exc))
+        PROFILES[args.profile] = settings
+    elif not args.profile:
+        args.profile = "wan"
     if args.sweep_keys:
         args.keyboard = True
     if (args.via_host or args.direct_after) and args.players < 3:

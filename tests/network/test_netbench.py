@@ -9,6 +9,21 @@ import compare
 
 
 class LinkTests(unittest.TestCase):
+    def test_custom_profile_matches_round_trip_and_per_direction_jitter(self):
+        name, settings = netbench.custom_profile(50, 6, 0)
+        self.assertEqual(name, "rtt-50-jitter-6")
+        self.assertEqual(settings, (25, 6, 0))
+        lossy, settings = netbench.custom_profile(51, 4, .75)
+        self.assertEqual(settings, (25.5, 4, .0075))
+        self.assertNotEqual(lossy, netbench.custom_profile(51, 4, 0)[0])
+        self.assertNotEqual(lossy, netbench.custom_profile(51, 4, .7500001)[0])
+
+    def test_custom_profile_rejects_impossible_links(self):
+        for values in [(-1, 0, 0), (12, -1, 0), (12, 7, 0), (12, 1, 100),
+                       (12, 1, -.1), (12, 1, float("nan")), (float("inf"), 1, 0)]:
+            with self.assertRaises(ValueError):
+                netbench.custom_profile(*values)
+
     def test_temporary_block_requires_direct_controls_after_route_reopens(self):
         link = netbench.Link("wan", 9, direct_after=25)
         control = struct.pack("=BIIIB", 4, 1, 1, 1, 0x40)
