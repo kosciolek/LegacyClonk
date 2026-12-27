@@ -6,6 +6,44 @@ from pathlib import Path
 
 import netbench
 import compare
+import suite
+
+
+class SuiteTests(unittest.TestCase):
+    def test_comparison_fails_fast_on_incompatible_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in suite.CASES:
+                (root / name).mkdir()
+                (root / name / "summary.json").write_text(json.dumps({"seed": 23, "sweep_keys": True}))
+            suite.check_baseline(root, 23, True)
+            with self.assertRaisesRegex(ValueError, "seed"):
+                suite.check_baseline(root, 7, True)
+            with self.assertRaisesRegex(ValueError, "sweep-keys"):
+                suite.check_baseline(root, 23, False)
+            with self.assertRaisesRegex(ValueError, "complete"):
+                suite.check_baseline(root / "incomplete", 23, True)
+
+    def test_scenario_matrix_covers_solo_links_and_group_routes(self):
+        sizes = set()
+        for case in suite.CASES:
+            headless = suite.arguments(case, 19, False)
+            windowed = suite.arguments(case, 19, True)
+            sizes.add(int(headless[headless.index("--players") + 1]) if "--players" in headless else 2)
+            self.assertIn("--max-input-ms", headless)
+            self.assertNotIn("--sweep-keys", headless)
+            self.assertIn("--sweep-keys", windowed)
+            self.assertIn("--max-input-draw-ms", windowed)
+            self.assertEqual(windowed[windowed.index("--seed") + 1], "19")
+        self.assertEqual(sizes, {2, 3, 4})
+        self.assertIn("--via-host", suite.arguments("relay", 19, False))
+
+    def test_suite_reports_worst_peer_per_metric(self):
+        host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, input_p95_ms=83, input_draw_p95_ms=None)
+        client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, input_p95_ms=55)
+        result = suite.worst({"Host": host, "Client": client})
+        self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1,
+                                      input_p95_ms=83, input_draw_p95_ms=None))
 
 
 class LinkTests(unittest.TestCase):

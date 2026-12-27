@@ -475,7 +475,8 @@ EnableUPnP=false
         env["LC_NET_TEST_KEYS"] = "sweep" if args.sweep_keys else "1"
     else:
         env.pop("LC_NET_TEST_KEYS", None)
-    cmd = ["./run.sh", f"/config:{config}", str(player), "/nosignup", "/noruntimejoin"]
+    cmd = [str(args.launcher) if args.launcher else "./run.sh", f"/config:{config}", str(player),
+           "/nosignup", "/noruntimejoin"]
     if not args.render:
         env["SDL_VIDEODRIVER"] = "dummy"
         cmd.append("/console")
@@ -487,7 +488,8 @@ EnableUPnP=false
     else:
         cmd.append(f"/join:[{LOOPBACK}]:{ref_port}")
     with (out / (role + ".log")).open("wb") as stream:
-        return subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        return subprocess.Popen(cmd, cwd=args.launcher.parent if args.launcher else ROOT,
+                                env=env, stdout=stream, stderr=subprocess.STDOUT)
 
 
 def play(args, out, roles, links):
@@ -685,6 +687,7 @@ def main():
     parser.add_argument("--scenario", default="Worlds.c4f/Lavacaves.c4s",
                         help="scenario path or 'track' for long runs on flat terrain")
     parser.add_argument("--out", type=Path, help="new directory for both logs and JSON")
+    parser.add_argument("--launcher", type=Path, help="game launcher or executable in a prepared game directory")
     parser.add_argument("--max-p99-ms", type=float)
     parser.add_argument("--max-input-ms", type=float)
     parser.add_argument("--max-input-draw-ms", type=float, help="P95 from local input to first completed draw")
@@ -694,6 +697,10 @@ def main():
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
+    if args.launcher:
+        args.launcher = args.launcher.resolve()
+        if not args.launcher.is_file():
+            parser.error("could not find the specified game launcher")
     if args.link:
         try:
             args.profile, settings = custom_profile(*args.link)

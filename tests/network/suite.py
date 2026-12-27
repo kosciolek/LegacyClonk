@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Run the real multiplayer regression cases sequentially on a local game installation."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import compare
+
+# Network options, P95 queued input budget, P95 SDL key-to-draw budget (ms).
+CASES = {
+    "near": ("--link 50 6 0", 70, 84),
+    "wan": ("--profile wan", 72, 98),
+    "jitter": ("--profile jitter", 125, 150),
+    "loss": ("--profile loss", 125, 150),
+    "direct": ("--profile wan --players 3", 76, 100),
+    "relay": ("--profile wan --players 4 --via-host", 135, 165),
+}
+
+
+def arguments(name, seed, sweep_keys):
+    options, queued, drawn = CASES[name]
+    args = ["--scenario", "track", "--frames", "530", "--warmup", "60", "--seed", str(seed),
+            "--max-p99-ms", "45" if name == "loss" else "38",
+            "--max-hitches", "10" if name == "loss" else "2", *options.split()]
+    if sweep_keys:
+        return [*args, "--sweep-keys", "--max-input-draw-ms", str(drawn), "--min-motion-fps", "55"]
+    return [*args, "--max-input-ms", str(queued)]
+
+
+def worst(peers):
+    result = {}
+    for key in ("fps", "p99_ms", "max_ms", "hitches", "input_p95_ms", "input_draw_p95_ms"):
+        values = [p[key] for p in peers.values()]
+        result[key] = None if None in values else (min if key == "fps" else max)(values)
+    return result
+
+
+def check_baseline(folder, seed, sweep_keys):
+    for name in CASES:
+        try:
+            baseline = json.loads((folder / name / "summary.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"--before requires a complete earlier suite ({name}, {exc})") from exc
+        if baseline.get("seed") != seed:
+            raise ValueError(f"{name} has a different --seed")
+        if baseline.get("sweep_keys") != sweep_keys:
+            raise ValueError(f"{name} has a different --sweep-keys setting")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, help="new directory for the suite and all individual reports")
+    parser.add_argument("--before", type=Path, help="previous suite to compare with the current build")
+    parser.add_argument("--seed", type=int, default=23)
+    parser.add_argument("--sweep-keys", action="store_true", help="open game windows and measure SDL key latency")
+    parser.add_argument("--launcher", type=Path, help="game launcher to pass to netbench")
+    args = parser.parse_args()
+    if args.launcher and not args.launcher.is_file():
+        parser.error("could not find the specified game launcher")
+    if args.before:
+        try:
+            check_baseline(args.before, args.seed, args.sweep_keys)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.out:
+        out = args.out.resolve()
+        try:
+            out.mkdir(parents=True)
+        except OSError as exc:
+            parser.error(str(exc))
+    else:
+        out = Path(tempfile.mkdtemp(prefix="lc-network-suite-"))
+    print(f"Network regression reports in {out}", flush=True)
+    results = {}
+    for name in CASES:
+        folder = out / name
+        command = [sys.executable, "-B", str(Path(__file__).with_name("netbench.py")), "--out", str(folder),
+                   *arguments(name, args.seed, args.sweep_keys)]
+        if args.launcher:
+            command.extend(["--launcher", str(args.launcher)])
+        process = subprocess.run(command, stdout=subprocess.DEVNULL)
+        result = results[name] = {"passed": process.returncode == 0}
+        try:
+            result.update(worst(json.loads((folder / "summary.json").read_text())["peers"]))
+            if args.before:
+                comparison = folder / "comparison"
+                comparison.mkdir()
+                compare.compare(args.before / name, folder, comparison)
+            print(f"{name:7s}  {'PASS' if result['passed'] else 'FAIL'}  "
+                  f"P99 step {result['p99_ms']} ms  max {result['max_ms']} ms  "
+                  f"hitches {result['hitches']}  P95 input {result['input_p95_ms']} ms"
+                  + (f"  P95 first draw {result['input_draw_p95_ms']} ms" if args.sweep_keys else ""),
+                  flush=True)
+        except (OSError, KeyError, ValueError) as exc:
+            result.update(passed=False, error=str(exc))
+            print(f"{name} failed to produce a usable report ({exc})", file=sys.stderr)
+        (out / "summary.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    return int(any(not row["passed"] for row in results.values()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

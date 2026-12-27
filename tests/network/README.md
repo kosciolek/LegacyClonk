@@ -150,11 +150,29 @@ cmake -S . -B mac-local/build/engine -DUSE_TESTS=ON
 ctest --test-dir mac-local/build/engine --output-on-failure
 ```
 
-The driver launches the actual game once per player through `./run.sh`. Each process gets a temporary player, configuration, log, extraction directory, network workspace and loopback UDP address. The lobby is local. The driver disables discovery, public registration, UPnP and the puncher. `LC_NET_TEST` enables the fixed scenario seed, scripted inputs, loopback bindings, trace and automatic shutdown only in those processes.
+Each process gets a temporary player, configuration, log, extraction directory, network workspace and loopback UDP address. The lobby is local. The driver disables discovery, public registration, UPnP and the puncher. `LC_NET_TEST` enables the fixed scenario seed, scripted inputs, loopback bindings, trace and automatic shutdown only in those processes.
+
+The default launcher is `./run.sh`. The two macOS shell scripts are local to this workspace. On another installation, build the engine with the repository's [build instructions](../../README.md) and prepare the game data. Pass `--launcher /path/to/launcher` to either test driver. This can be the game executable in a prepared game directory or a script that starts the game there and forwards all arguments. The driver starts it in the launcher's own directory.
 
 This follows the approach of [Unreal's network emulation](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-network-emulation-in-unreal-engine) and the [GameNetworkingSockets simulation options](https://github.com/ValveSoftware/GameNetworkingSockets/blob/master/include/steam/steamnetworkingtypes.h). Real engine processes run locally with packet impairment between them. The relay needs permission to bind IPv6 loopback sockets. No system-wide network settings are changed.
 
 Every run prints a new temporary directory. To retain a named result, pass `--out` with a **new** directory. Logs can contain local paths and game identifiers. Keep them out of source control.
+
+### Run a regression suite
+
+Run the first command for a quick check without windows. To measure responsiveness, use the other two commands before and after a change with a rebuild in between. They need a working display. Leave the machine idle during measurement.
+
+```sh
+python3 -B tests/network/suite.py
+python3 -B tests/network/suite.py --sweep-keys --out /tmp/lc-before
+python3 -B tests/network/suite.py --sweep-keys --before /tmp/lc-before --out /tmp/lc-after
+```
+
+The [suite](suite.py) runs six Track games sequentially. Four use two players with 50 ms RTT, 70 ms RTT, higher jitter and 2% loss. The others cover direct three-player connections and a four-player game forwarded through the host. Each case measures 530 steps after 60 warmup steps. Use the same `--seed` (default 23) and key mode for comparisons.
+
+The console and top-level `summary.json` show the worst player for each metric. Start with a failing case's `report.html` or open `comparison/report.html` inside the case to align the two runs by game frame. Each case has an input latency budget. The P99 step budget is 38 ms with at most two hitches per player, or 45 ms and ten hitches under loss. The windowed suite also requires at least 55 draws with movement per second. The command exits unsuccessfully if any case fails, even when it still produced a report. A comparison is for inspection and does not change the budgets.
+
+### Select a network profile
 
 | Profile | Simulated conditions |
 | --- | --- |
