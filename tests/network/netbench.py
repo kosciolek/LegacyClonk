@@ -79,6 +79,17 @@ def requests(data):
     return 0, ()
 
 
+def forwarded_control(packet):
+    # Guests send PID_FwdReq to the host, even with no other guests.
+    # Recognize the test's small packets. With at most four fresh players
+    # the excluded client count, IDs and inner size each fit in one byte.
+    if len(packet) < 5 or packet[:2] != b"\x04\x01" or packet[2] > len(ROLES):
+        return False
+    size_at = 3 + packet[2]
+    return (len(packet) > size_at + 1 and packet[size_at] == len(packet) - size_at - 1
+            and packet[size_at + 1] == 0x40)
+
+
 def fault_control(warmup, rate):
     # Control 1 covers frame 0. Keep even a full 15-frame send window
     # clear of the warmup interval.
@@ -116,8 +127,7 @@ class Link:
                 self.repeated += 1
             elif start == nr:
                 self.types[hex(data[13])] += 1
-                if self.direct_after and data[13] == 0x40:
-                    # Here from_host denotes the direction between two clients.
+                if self.direct_after and (data[13] == 0x40 or (not from_host and forwarded_control(data[13:]))):
                     self.direct_senders.add(from_host)
                     if self.first_direct_s is None:
                         self.first_direct_s = round(now - self.started, 3)
@@ -179,12 +189,13 @@ class Trace:
     states: dict = dataclasses.field(default_factory=dict)
     requested_fragments: int = 0
     input_samples: list = dataclasses.field(default_factory=list)
+    tcp_controls: list = dataclasses.field(default_factory=list)
 
 
 def read_trace(text):
     trace = Trace([], [], [])
     lengths = dict(tick=len(Tick._fields), input=4, key=4, exec=4, settings=3, deadline=4, present=4,
-                   state=6, repair=1, sample=3)
+                   state=6, repair=1, sample=3, tcp=1)
     for line in text.splitlines():
         if "FATAL ERROR" in line or "Synchronization loss" in line:
             raise ValueError(line)
@@ -213,6 +224,8 @@ def read_trace(text):
             trace.requested_fragments += values[0]
         elif event == "sample":
             trace.input_samples.append(values)
+        elif event == "tcp":
+            trace.tcp_controls.append(values[0])
     return trace
 
 
@@ -361,6 +374,7 @@ def summarize(trace, first, last, timeline=None):
         wait_retries=sum(waits.values()), inputs=len(delays),
         deferred_sends=sum(s.sample_ms is not None for s in samples.values()),
         deferred_inputs=deferred_inputs,
+        tcp_controls=sum(frames[0].control <= tick < frames[-1].control for tick in trace.tcp_controls),
         requested_fragments=trace.requested_fragments,
         late_controls=len(late), resume_p95_ms=percentile(late, .95),
         input_p50_ms=percentile(delays, .50), input_p95_ms=percentile(delays, .95),
@@ -411,7 +425,7 @@ def has_reference(port, relay_port):
         conn.close()
 
 
-def launch(role, out, udp_port, ref_port, relay_port, args):
+def launch(role, out, udp_port, ref_port, relay_port, args, tcp_port=0):
     folder = out / role
     folder.mkdir()
     player = folder / (role + ".c4p")
@@ -440,7 +454,7 @@ MenuSound=false
 [Network]
 {rate}
 WorkPath="{folder}/Network"
-PortTCP=0
+PortTCP={tcp_port}
 PortUDP={udp_port}
 PortDiscovery=0
 PortRefServer={ref_port}
@@ -490,6 +504,7 @@ def play(args, out, roles, links):
             return [stack.enter_context(reserve(socket.SOCK_DGRAM)) for _ in roles]
 
         relays, games = sockets(), sockets()
+        tcp = [stack.enter_context(reserve(socket.SOCK_STREAM)) for _ in roles] if args.tcp_fallback else []
         ports = [s.getsockname()[1] for s in games]
         relay_ports = [s.getsockname()[1] for s in relays]
         ref = stack.enter_context(reserve(socket.SOCK_STREAM))
@@ -498,7 +513,11 @@ def play(args, out, roles, links):
         try:
             for i, role in enumerate(roles):
                 games[i].close()
-                processes.append(launch(role, out, ports[i], ref_port, relay_ports[i], args))
+                tcp_port = 0
+                if tcp:
+                    tcp_port = tcp[i].getsockname()[1]
+                    tcp[i].close()
+                processes.append(launch(role, out, ports[i], ref_port, relay_ports[i], args, tcp_port))
                 if i == 0:
                     while not has_reference(ref_port, relay_ports[i]):
                         if processes[0].poll() is not None or time.monotonic() > timeout:
@@ -559,11 +578,19 @@ def play(args, out, roles, links):
     return received, stale_requests, blocked
 
 
+def check_transport(stats, tcp_fallback):
+    for role, peer in stats.items():
+        if tcp_fallback and not peer["tcp_controls"]:
+            raise ValueError(f"{role} saw no TCP controls during measurement, try a longer block")
+        if not tcp_fallback and peer["tcp_controls"]:
+            raise ValueError(f"{role} bypassed the UDP relay via TCP")
+
+
 def run(args, out):
     roles = ROLES[:args.players]
     trigger = fault_control(args.warmup, args.rate or 1)
     links = {(a, b): Link(route_profile(args.profile, a, b), args.seed + i, trigger,
-                          direct_after=args.direct_after if a else 0)
+                          direct_after=args.tcp_fallback or (args.direct_after if a else 0))
              for i, (a, b) in enumerate(itertools.combinations(range(args.players), 2))}
     received, stale_requests, blocked = play(args, out, roles, links)
     if args.profile == "stale" and not stale_requests:
@@ -599,10 +626,14 @@ def run(args, out):
         raise ValueError(f"unexpected control rate {rate} or mode {mode}")
     if args.profile in TIMED_FAULTS and (trigger - 1) * rate < first:
         raise ValueError("fault occurred before measurement, specify the host rate")
-    for link in links.values():
-        link.validate(math.ceil(last / rate))
+    for (a, b), link in links.items():
+        try:
+            link.validate(math.ceil(last / rate))
+        except ValueError as exc:
+            raise ValueError(f"{roles[a]}-{roles[b]}: {exc}") from exc
     timelines = {role: [] for role in roles}
     stats = {role: summarize(t, first, last, timelines[role]) for role, t in traces.items()}
+    check_transport(stats, args.tcp_fallback)
     if not all(s["inputs"] for s in stats.values()) or len({t.inputs[0][2] for t in traces.values()}) != len(roles):
         raise ValueError("expected local movement inputs from every player")
     if args.render and not all(s["present_fps"] for s in stats.values()):
@@ -615,7 +646,8 @@ def run(args, out):
                   fault_control=trigger if args.profile in TIMED_FAULTS else None,
                   smoothing="off" if args.no_smoothing else "host" if args.smooth_host else "default",
                   dropped=sum(link.dropped for link in links.values()), stale_requests=stale_requests,
-                  via_host=args.via_host, direct_after=args.direct_after, blocked=blocked, routes=routes, peers=stats)
+                  via_host=args.via_host, direct_after=args.direct_after, tcp_fallback=args.tcp_fallback,
+                  blocked=blocked, routes=routes, peers=stats)
     write_report(out, result, timelines)
     return result
 
@@ -637,6 +669,8 @@ def main():
     routing.add_argument("--via-host", action="store_true", help="block direct connections between clients")
     routing.add_argument("--direct-after", type=int, default=0, metavar="SECONDS",
                          help="initially block direct client connections, then require controls in both directions")
+    routing.add_argument("--tcp-fallback", type=int, default=0, metavar="SECONDS",
+                         help="start on unshaped loopback TCP, then open UDP and require direct controls")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--frames", type=int, default=500)
     parser.add_argument("--warmup", type=int, default=80)
@@ -672,8 +706,8 @@ def main():
         args.keyboard = True
     if (args.via_host or args.direct_after) and args.players < 3:
         parser.error("host forwarding requires at least two clients (--players 3 or 4)")
-    if args.direct_after < 0 or (args.direct_after and args.mode != 0):
-        parser.error("--direct-after needs positive seconds and decentralized controls")
+    if min(args.direct_after, args.tcp_fallback) < 0 or ((args.direct_after or args.tcp_fallback) and args.mode != 0):
+        parser.error("temporary blocks need positive seconds and decentralized controls")
     if (args.keyboard or args.no_smoothing or args.smooth_host or args.min_present_fps is not None
             or args.min_motion_fps is not None
             or args.max_input_draw_ms is not None or args.max_p99_present_ms is not None):

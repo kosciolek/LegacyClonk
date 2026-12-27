@@ -515,6 +515,8 @@ void C4GameControlNetwork::HandlePacket(char cStatus, const C4PacketBase *pPacke
 	case PID_Control: // control
 	{
 		GETPKT(C4GameControlPacket, rPkt);
+		if (C4NetworkTest::RelayPort && pConn->getProtocol() == P_TCP)
+			C4NetworkTest::OnTcpControl(rPkt.getCtrlTick());
 		HandleControl(pConn->getClientID(), rPkt);
 	}
 	break;

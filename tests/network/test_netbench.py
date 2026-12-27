@@ -9,6 +9,21 @@ import compare
 
 
 class LinkTests(unittest.TestCase):
+    def test_guest_sends_its_control_to_host_inside_a_forward_request(self):
+        # A three-player packet excluding the already connected second guest.
+        guest = bytes.fromhex("04 01 01 02 04 40 01 00 ff")
+        for body in (guest, bytes.fromhex("04 01 00 04 40 01 00 ff")):
+            link = netbench.Link("lan", 1, direct_after=5)
+            host = struct.pack("=BIIIB", 4, 1, 1, 1, 0x40)
+            link.delay_ms(host, True, 0)
+            link.delay_ms(host, True, 6)
+            link.delay_ms(struct.pack("=BIII", 4, 2, 2, 1) + body[:-1], False, 6)
+            link.delay_ms(struct.pack("=BIII", 4, 3, 3, 1) + body.replace(b"\x40", b"\x41"), False, 6)
+            with self.assertRaisesRegex(ValueError, "direct"):
+                link.validate()
+            link.delay_ms(struct.pack("=BIII", 4, 4, 4, 1) + body, False, 6)
+            link.validate()
+
     def test_custom_profile_matches_round_trip_and_per_direction_jitter(self):
         name, settings = netbench.custom_profile(50, 6, 0)
         self.assertEqual(name, "rtt-50-jitter-6")
@@ -155,9 +170,27 @@ class ComparisonTests(unittest.TestCase):
             compare.check_settings(baseline, dict(baseline, sweep_keys=True))
         with self.assertRaisesRegex(ValueError, "direct_after"):
             compare.check_settings(baseline, dict(baseline, direct_after=25))
+        with self.assertRaisesRegex(ValueError, "tcp_fallback"):
+            compare.check_settings(baseline, dict(baseline, tcp_fallback=25))
 
 
 class TraceTests(unittest.TestCase):
+    def test_tcp_fallback_requires_real_control_packets_in_the_sample(self):
+        data = netbench.read_trace("""NET,tick,0,500,40,20,2,1,1,2,7,9,10,1
+NET,tcp,19
+NET,tcp,20
+NET,tick,28000,29000,41,20,2,1,1,2,7,9,10,1
+NET,tcp,21
+NET,tick,56000,56500,42,21,2,1,1,2,7,9,10,1
+""")
+        stats = netbench.summarize(data, 40, 42)
+        self.assertEqual(stats["tcp_controls"], 1)
+        netbench.check_transport({"Host": stats}, 25)
+        with self.assertRaisesRegex(ValueError, "TCP"):
+            netbench.check_transport({"Host": stats}, 0)
+        with self.assertRaisesRegex(ValueError, "Client"):
+            netbench.check_transport({"Host": stats, "Client": {"tcp_controls": 0}}, 25)
+
     def test_two_player_input_deadlines_must_not_change_other_modes(self):
         for players, rate, mode in [(3, 1, 0), (4, 1, 0), (2, 1, 1), (2, 1, 2), (2, 2, 0)]:
             data = netbench.read_trace(

@@ -1178,9 +1178,12 @@ void C4Network2IO::CheckTimeout()
 				logger->info("ping timeout to {}", pConn->getPeerAddr().ToString());
 				pConn->Close();
 			}
-		// delayed connection removal
+		// A failed UDP handshake never reached half-acceptance, so there
+		// is no packet log to recover. Keeping its address here can reject
+		// a fresh handshake when the other peer retries first.
 		if (pConn->isClosed())
-			if (difftime(time(nullptr), pConn->getTimestamp()) > C4NetAcceptTimeout)
+			if ((pConn->isFailed() && pConn->getProtocol() == P_UDP) ||
+				difftime(time(nullptr), pConn->getTimestamp()) > C4NetAcceptTimeout)
 				RemoveConnection(pConn);
 	}
 }

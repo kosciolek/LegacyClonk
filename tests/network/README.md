@@ -28,6 +28,14 @@ The ranking favors a reduction in visible pauses and input delay with low risk t
 
 [QUIC loss detection](https://www.rfc-editor.org/rfc/rfc9002.html#section-6) illustrates why reordering and lost recovery traffic need separate treatment. The engine retains its own protocol and uses a short reordering window and bounded exponential backoff. [Fix Your Timestep!](https://gafferongames.com/post/fix_your_timestep/) explains interpolation between known states. [Factorio's latency hiding](https://www.factorio.com/blog/post/fff-302) and [GGPO](https://www.ggpo.net/) describe the additional prediction and state-management work in the last two options.
 
+## Would QUIC help?
+
+The [connection manager](../../src/C4Network2IO.cpp) prefers UDP for messages, including player controls, and TCP for bulk data such as [resource chunks](../../src/C4Network2Res.cpp). Either connection can serve both roles. The engine's [reliable UDP receiver](../../src/C4NetIO.cpp) delivers packets in order. A lost background message can hold up a later control. A missing control can also stop the simulation even if later controls have already arrived.
+
+[QUIC streams](https://www.rfc-editor.org/rfc/rfc9000.html#section-2) could isolate unrelated traffic if the protocol used separate streams. Each ordered stream would still have to recover its own losses. [QUIC DATAGRAM](https://www.rfc-editor.org/rfc/rfc9221.html#section-5.2) leaves retransmission to the application, so the game would still need a way to supply every required input. [QUIC also uses UDP](https://www.rfc-editor.org/rfc/rfc9308.html#section-2), which leaves a role for TCP on networks that block UDP.
+
+The first tests reproduced the stalls with TCP disabled. A transport rewrite has low expected return for that case. If future traces show frequent waits behind resource transfers, first measure how often a complete control is stuck behind an unrelated missing packet and compare a separate control channel.
+
 ## Measured results
 
 These are individual local runs on Apple Silicon with two real macOS engine processes, Lava Caves, decentralized controls, seed 7, 60 warmup frames and 600 measured steps. The baseline uses the original scheduling with test instrumentation. The middle row in each group keeps the original control rate and was measured before the last refinements to UDP retries and backup duration. The last row uses the new default. This comparison predates the two-player input sampling change below. Each column gives the worse of the two peers. Times are milliseconds. A hitch is an interval longer than 42 ms.
@@ -76,6 +84,8 @@ These runs isolate the change to input sampling, before adding a safety check fo
 
 An input just after the old send time can save a full 28 ms step. The benefit varies with the fraction of a step available after allowing for transit and jitter. At 70 ms RTT the worst player's waits rose from one to seven in 530 steps for a relatively small gain. The 110 ms run also had a larger P99 gap. Check both latency and pacing across several seeds before tuning the margin.
 
+With the slow-frame safeguard, the same 50 ms test returned 69.33 ms P95 to first draw and a 30.46 ms P99 step. Two 720-step repeats at 70 and 110 ms with seeds 7 and 87 had P99 steps between 30.30 and 30.76 ms. In one 70 ms run both processes had a single 43–45 ms step at frame 452 while controls were already 30–32 ms early. For a repeatable case like this, trace main-thread scheduling and buffer swaps before increasing the network lead.
+
 ### Recovering a direct route in group games
 
 The Track test blocked direct client connections for 25 seconds on the 70 ms RTT profile, with seed 23, 60 warmup frames and 1,800 measured steps. The old three-player build continued to forward through the host for the rest of the run. The updated clients resumed direct traffic in both directions. The table compares the slowest client's P95 key-to-first-draw time during the first 300 and last 500 measured steps. The host already had direct connections.
@@ -86,6 +96,12 @@ The Track test blocked direct client connections for 25 seconds on the 70 ms RTT
 | 4 | 25.1–25.2 s | 141.4 ms | 85.9 ms | 0 |
 
 The three-player host had one 46.5 ms step when a client reduced its lead from three frames to two. Removing a whole frame from the send queue can briefly stretch the gap between controls. If this happens often on changing routes, test spreading the adjustment over several steps.
+
+### Recovering UDP while TCP stays connected
+
+The TCP fallback test uncovered two additional cases. Simultaneous TCP connections could fill both the message and data slots. Checking the protocols allows a missing UDP connection to be tried. Also, a failed UDP handshake could leave its address marked as closed for several seconds, long enough to reject the other peer's next retry. Failed handshakes now expire on the next cleanup pass. Established connections retain the packet log recovery period.
+
+On loopback, with UDP blocked for 25 seconds, the first two-player UDP control arrived at 25.67 seconds after the fix, down from 41.58 seconds on the same seed. Both runs had zero hitches. In a separate four-player test all six pairs resumed UDP within 26.02 seconds of each pair's first attempt. No player waited for a control in the 2,000 measured steps. Three processes had one 48–51 ms gap on the same frame while their controls were already available.
 
 ## Where the stalls came from
 
@@ -172,6 +188,8 @@ python3 -B tests/network/netbench.py --profile mixed --players 3
 python3 -B tests/network/netbench.py --profile wan --players 3 --via-host
 python3 -B tests/network/netbench.py --profile wan --players 3 --direct-after 25 \
   --scenario track --sweep-keys --frames 1800
+python3 -B tests/network/netbench.py --profile lan --tcp-fallback 25 \
+  --scenario track --frames 1800
 python3 -B tests/network/netbench.py --profile wan --players 4 --mode 1
 python3 -B tests/network/netbench.py --profile wan --players 4 --scenario track --frames 2000
 python3 -B tests/network/netbench.py --profile asymmetric
@@ -190,6 +208,8 @@ python3 -B tests/network/netbench.py --profile wan --keyboard --min-present-fps 
 Use `--mode 0` for decentralized, `--mode 1` for central and `--mode 2` for experimental asynchronous controls. `--via-host` blocks direct client-to-client traffic. A relative `--scenario` is resolved in the game data directory. Choose a scenario that can start the requested number of players automatically. Use enough frames for the fault to occur, particularly at higher control rates.
 
 With three or four players, `--direct-after 25` blocks each client pair's direct path for 25 seconds from its first attempt. The game can keep using the host. The test requires direct control packets in both directions after each path reopens. Look at `routes` in the summary for the blocked count and elapsed time to the first direct control (`first_direct_s`). Allow enough time for a connection attempt after the block.
+
+By default the driver disables TCP and rejects any control received over TCP. `--tcp-fallback 25` enables loopback TCP and blocks **all** UDP paths, including those to the host, for 25 seconds from their first attempts. Each peer must receive TCP controls during the sample (`tcp_controls`), and each pair must subsequently send controls over UDP in both directions. The configured delay, jitter and loss only apply to UDP. Use this test to check connectivity and synchronization during handover. The direct loopback TCP path has no simulated WAN delay and cannot establish a performance advantage for either transport.
 
 The default Lava Caves scenario includes hazards and can eliminate players. For longer tests, `--scenario track` copies [a controlled scenario](Track.c4s/) into the host's test directory. It uses the installed object definitions, flat ground and 80 objects moving continuously above the players. The clients receive it over the test connection. Set `--keyboard` to see the motion in each game window. The scenario and movement sequence are fixed. `--seed` changes the network impairment.
 

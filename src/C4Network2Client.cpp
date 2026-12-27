@@ -127,8 +127,13 @@ bool C4Network2Client::DoConnectAttempt(C4Network2IO *pIO)
 {
 	// local?
 	if (isLocal()) { iNextConnAttempt = 0; return true; }
-	// msg and data connected? Nothing to do
-	if (getMsgConn() != getDataConn()) { iNextConnAttempt = time(nullptr) + 10; return true; }
+	// Simultaneous TCP opens can fill both slots with different sockets
+	// of the same protocol. We still need the other transport then.
+	if (pMsgConn && pDataConn && pMsgConn->getProtocol() != pDataConn->getProtocol())
+	{
+		iNextConnAttempt = time(nullptr) + 10;
+		return true;
+	}
 	const auto now = time(nullptr);
 	if (iNextConnAttempt && iNextConnAttempt > now) return true;
 	// A temporary outage during the initial attempts must not force an
@@ -293,7 +298,10 @@ void C4Network2Client::AddLocalAddrs(const std::uint16_t iPortTCP, const std::ui
 {
 	if (C4NetworkTest::RelayPort)
 	{
-		// Both peers must use the relay even after exchanging addresses.
+		// Only the fallback test enables TCP. Always keep UDP on the
+		// relay, including after peers exchange their address lists.
+		if (iPortTCP)
+			AddAddr(C4Network2Address({C4NetIO::addr_t::Loopback, iPortTCP}, P_TCP), false);
 		AddAddr(C4Network2Address({C4NetIO::addr_t::Loopback, C4NetworkTest::RelayPort}, P_UDP), false);
 		return;
 	}

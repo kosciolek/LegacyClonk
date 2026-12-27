@@ -139,6 +139,11 @@ namespace C4NetworkTest
 		std::printf("NET,exec,%lld,%d,%d,%d\n", Now(), Game.FrameCounter, player, command);
 	}
 
+	void OnTcpControl(int tick)
+	{
+		std::printf("NET,tcp,%d\n", tick);
+	}
+
 	void OnRepair(int fragments)
 	{
 		std::printf("NET,repair,%d\n", fragments);
