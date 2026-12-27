@@ -243,10 +243,10 @@ int main()
 	backup.OnLoss(100);
 	assert(!backup.Schedule(100, 1, 200, 4));
 	assert(!backup.Schedule(100, 2, 24, 100));
-	assert(backup.Schedule(100, 3, 24, 4));
-	assert(backup.Schedule(101, 4, 24, 4));
-	assert(backup.Schedule(102, 5, 24, 4));
-	assert(!backup.Schedule(103, 6, 24, 4));
+	assert(backup.Schedule(100, 3, 128, 4));
+	assert(backup.Schedule(101, 4, 128, 4));
+	assert(backup.Schedule(102, 5, 128, 4));
+	assert(!backup.Schedule(103, 6, 128, 4));
 	assert(!backup.Due(108));
 	assert(backup.Due(110));
 	assert(backup.Take() == 3);
@@ -256,8 +256,8 @@ int main()
 	assert(backup.Due(112));
 	assert(backup.Take() == 5);
 	assert(!backup.Due(113));
-	assert(!backup.Schedule(115, 5, 24, 4));
-	assert(backup.Schedule(125, 6, 24, 4));
+	assert(!backup.Schedule(115, 5, 128, 4));
+	assert(backup.Schedule(125, 6, 128, 4));
 	assert(backup.Due(140));
 	assert(backup.Take() == 6);
 	assert(!backup.Schedule(8200, 7, 24, 4));
@@ -280,6 +280,25 @@ int main()
 	assert(backup.Take() == 12);
 	assert(!backup.Schedule(159000, 13, 24, 4));
 
+	// A four-player host can send its own and two forwarded controls
+	// to one peer every step. These tiny packets should all fit, even
+	// with a ping and pong in the same burst.
+	C4DatagramBackup relay;
+	relay.OnLoss(1000);
+	for (int step = 0; step < 200; ++step)
+	{
+		const auto startMs = 1000 + 28 * step;
+		const int copies = step % 36 == 0 ? 5 : 3;
+		for (int i = 0; i < copies; ++i)
+			assert(relay.Schedule(startMs, i, i >= 3 ? 9 : 6, 30));
+		for (int i = 0; i < copies; ++i)
+		{
+			assert(relay.Due(startMs + 10));
+			assert(relay.Take() == static_cast<unsigned>(i));
+		}
+		assert(!relay.Due(startMs + 10));
+	}
+
 	// Keep the sustained cap, even with packets arriving every millisecond.
 	C4DatagramBackup flood;
 	flood.OnLoss(1000);
@@ -287,9 +306,46 @@ int main()
 	for (std::uint32_t ms = 1000; ms < 6000; ++ms)
 	{
 		while (flood.Due(ms)) flood.Take();
-		count += flood.Schedule(ms, ms, 24, 3);
+		count += flood.Schedule(ms, ms, 128, 3);
 	}
 	assert(count == 202);
+	// A flood of small packets cannot evade the same wire-byte budget.
+	C4DatagramBackup small;
+	small.OnLoss(1000);
+	int bytes = 0;
+	for (std::uint32_t ms = 1000; ms < 6000; ++ms)
+	{
+		while (small.Due(ms)) small.Take();
+		if (small.Schedule(ms, ms, 5, 3)) bytes += 5 + 13 + 8 + 40;
+		assert(bytes * 1000 <= static_cast<int>(ms - 1000 + 75) * 7560);
+	}
+	assert(bytes >= 5 * 7500);
+
+	// A relay can send more than 100 controls between heartbeats. Keep
+	// the 64-fragment safety cutoff even with one lost ACK and an RTT
+	// of 100 ms. A burst of copies must not cause an ACK storm.
+	C4DatagramAck ack;
+	ack.Sent(1000, 300);
+	assert(!ack.DueOnDuplicate(1199, 350));
+	assert(!ack.DueOnDuplicate(1400, 323));
+	assert(ack.DueOnDuplicate(1400, 324));
+	ack.Sent(1400, 324);
+	assert(!ack.DueOnDuplicate(1400, 324));
+	assert(!ack.DueOnDuplicate(2400, 324));
+	int ackCount = 0;
+	ack.Sent(1000, 0);
+	for (unsigned i = 1; i <= 108; ++i)
+	{
+		const auto at = 1000 + ((i - 1) / 3 + 1) * 28;
+		if (!ack.DueOnDuplicate(at, i)) continue;
+		ack.Sent(at, i);
+		assert(i % 24 == 0);
+		if (++ackCount == 2) assert(i + 4 * 3 < 64);
+	}
+	assert(ackCount == 4);
+	ack.Sent(std::numeric_limits<std::uint32_t>::max() - 150, 100);
+	assert(!ack.DueOnDuplicate(40, 124));
+	assert(ack.DueOnDuplicate(50, 124));
 
 	// A deadline near the 32-bit timer rollover also works.
 	now = std::numeric_limits<std::uint32_t>::max() - 3;

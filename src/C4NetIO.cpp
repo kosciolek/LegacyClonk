@@ -2916,7 +2916,10 @@ void C4NetIOUDP::Peer::OnRecv(const C4NetIOPacket &rPacket) // (mt-safe)
 		if (fBroadcasted)
 			iRIMCPacketCounter = iIMCPacketCounter = pPkt->Nr;
 		else
+		{
 			iRIPacketCounter = iIPacketCounter = pPkt->Nr;
+			ack.Sent(timeGetTime(), iIPacketCounter);
+		}
 		// clear incoming packets
 		IPackets.Clear(); IMCPackets.Clear(); iNextReCheck = 0;
 		iLastPacketAsked = iLastMCPacketAsked = 0;
@@ -2997,8 +3000,15 @@ void C4NetIOUDP::Peer::OnRecv(const C4NetIOPacket &rPacket) // (mt-safe)
 		// get the packet header
 		if (rPacket.getSize() < sizeof(DataPacketHdr)) return;
 		const DataPacketHdr *pHdr = rPacket.getPtr<DataPacketHdr>();
-		// already complet?
-		if (pHdr->Nr < (fBroadcasted ? iIMCPacketCounter : iIPacketCounter)) break;
+		// A backup arrived after delivery. A busy host can forward more
+		// controls per heartbeat than its backup window covers. Advertise
+		// progress early without extra traffic on clean links.
+		if (pHdr->Nr < (fBroadcasted ? iIMCPacketCounter : iIPacketCounter))
+		{
+			if (!fBroadcasted && Open() && ack.DueOnDuplicate(timeGetTime(), iIPacketCounter))
+				DoCheck();
+			break;
+		}
 		// find or create packet
 		bool fAddPacket = false;
 		PacketList *pPacketList = fBroadcasted ? &IMCPackets : &IPackets;
@@ -3188,6 +3198,7 @@ bool C4NetIOUDP::Peer::DoCheck(int iAskCnt, int iMCAskCnt, unsigned int *pAskLis
 		idleProbe.Cancel();
 	}
 	pChkPkt->AckNr = iIPacketCounter;
+	ack.Sent(timeGetTime(), iIPacketCounter);
 	pChkPkt->MCAckNr = iIMCPacketCounter;
 	// copy ask list
 	pChkPkt->AskCount = iAskCnt;

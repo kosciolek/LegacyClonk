@@ -36,6 +36,27 @@ private:
 	std::atomic<std::uint32_t> deadline{0};
 };
 
+// Only acknowledge early when repeated packets are arriving. At three
+// controls per step two batches plus a 100 ms round trip still fit below
+// the sender's 64-fragment cutoff, even if an ACK was lost.
+class C4DatagramAck
+{
+public:
+	void Sent(std::uint32_t now, std::uint32_t next)
+	{
+		lastSent = now;
+		acknowledged = next;
+	}
+
+	bool DueOnDuplicate(std::uint32_t now, std::uint32_t next) const
+	{
+		return next - acknowledged >= 24 && now - lastSent >= 200;
+	}
+
+private:
+	std::uint32_t lastSent{0}, acknowledged{0};
+};
+
 // After a confirmed gap, protect small, ordered UDP packets against another
 // short loss. A second copy has the original sequence number and therefore
 // cannot deliver the command twice. No allocations or new packet formats.
@@ -60,14 +81,16 @@ public:
 	{
 		if (!window) return false;
 		if (now - lastLoss >= window + History) window = 0;
-		if (now - lastLoss >= window || size > 128 || outstanding > 64 || count == queue.size())
+		if (now - lastLoss >= window || size > MaxPayload || outstanding > 64 || count == queue.size())
 			return false;
-		// Refill one copy every 25ms (40/s). Allow a ping, its counterpart's
-		// reply and one control in the same burst.
-		credit = std::min(MaxCredit, credit + std::min(MaxCredit, now - lastRefill));
+		// A host forwarding controls sends several tiny packets per step.
+		// Charge for bytes on the wire, keeping the previous budget of
+		// 40 maximum-sized copies per second. Credit is in 1/1000 bytes.
+		credit = std::min(MaxCredit, credit + std::min(BurstMs, now - lastRefill) * BytesPerSecond);
 		lastRefill = now;
-		if (credit < Cost) return false;
-		credit -= Cost;
+		const auto cost = (static_cast<std::uint32_t>(size) + Overhead) * 1000;
+		if (credit < cost) return false;
+		credit -= cost;
 		queue[count++] = {number, now};
 		if (count == 1) timer.Arm(now, Delay);
 		return true;
@@ -87,10 +110,12 @@ public:
 
 private:
 	static constexpr std::uint32_t Initial = 8000, History = 8000;
-	static constexpr std::uint32_t Cost = 25, MaxCredit = 3 * Cost, Delay = 10;
+	static constexpr std::uint32_t MaxPayload = 128, Overhead = 40 + 8 + 13; // IPv6, UDP, DataPacketHdr
+	static constexpr std::uint32_t BytesPerSecond = 40 * (MaxPayload + Overhead);
+	static constexpr std::uint32_t BurstMs = 75, MaxCredit = BurstMs * BytesPerSecond, Delay = 10;
 	std::uint32_t window{0}, lastLoss{0}, lastRefill{0}, credit{MaxCredit};
 	struct Copy { std::uint32_t number, sent; };
-	std::array<Copy, MaxCredit / Cost> queue{};
+	std::array<Copy, 6> queue{};
 	unsigned count{0};
 	C4DatagramTimer timer;
 };

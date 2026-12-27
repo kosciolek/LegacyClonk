@@ -618,6 +618,7 @@ protected:
 		unsigned int iIMCPacketCounter, iRIMCPacketCounter;
 
 		unsigned int iAckPacketCounter{0}, iMCAckPacketCounter;
+		C4DatagramAck ack;
 		C4DatagramBackup backup;
 		C4DatagramTimer idleProbe;
 
