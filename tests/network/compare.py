@@ -46,7 +46,8 @@ def compare(before, after, out):
             if run.get("uplink"):
                 result["uploads"][name] = run["uploads"][role]
         result["comparison"].append(dict(label=label, rate=run["rate"], smoothing=run.get("smoothing"),
-                                         packets=run["packets"], dropped=run["dropped"]))
+                                         packets=run["packets"], dropped=run["dropped"],
+                                         departure_gap_ms=run.get("departure_gap_ms")))
     netbench.write_report(out, result, timelines)
     (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     return result

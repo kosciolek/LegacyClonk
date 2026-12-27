@@ -77,7 +77,7 @@ class LauncherTests(unittest.TestCase):
                                    host_launcher=root / "server" / "run.sh",
                                    server=True, keyboard=True, sweep_keys=True, render=True,
                                    rate=None, mode=0, no_smoothing=False, smooth_host=False,
-                                   frames=500, warmup=60, scenario="game.c4s")
+                                   frames=500, warmup=60, scenario="game.c4s", profile="leave", players=3)
             netbench.launch("Host", root, 101, 102, 103, args)
             host = popen.call_args
             self.assertEqual(host.args[0][0], str(args.host_launcher))
@@ -93,6 +93,10 @@ class LauncherTests(unittest.TestCase):
             self.assertNotIn("/console", client.args[0])
             self.assertEqual(client.kwargs["env"]["LC_NET_TEST_KEYS"], "sweep")
             self.assertTrue(any(arg.endswith(".c4p") for arg in client.args[0]))
+            netbench.launch("Client3", root, 106, 102, 107, args)
+            self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "107,592")
+            self.assertEqual(client.kwargs["env"]["LC_NET_TEST"], "105,712")
+            self.assertEqual(host.kwargs["env"]["LC_NET_TEST"], "103,720")
 
 
 class LinkTests(unittest.TestCase):
@@ -266,6 +270,24 @@ class LinkTests(unittest.TestCase):
         self.assertGreater(link.delay_ms(request, False), 1200)
         self.assertLess(link.delay_ms(request, False), 50)
         self.assertEqual(link.dropped, 1)
+
+    def test_departure_loses_the_guests_first_goodbye_and_any_immediate_close(self):
+        self.assertEqual(netbench.route_profile("leave", 0, 3, 3), "leave")
+        self.assertEqual(netbench.route_profile("leave", 0, 2, 3), "wan")
+        self.assertEqual(netbench.route_profile("leave", 1, 3, 3), "wan")
+        link = netbench.Link("leave", 7)
+        reply = struct.pack("=BIIIB", 4, 1, 1, 1, 3)
+        control = struct.pack("=BIIIB", 4, 2, 2, 1, 0x40)
+        self.assertIsNotNone(link.delay_ms(reply, False, 1))  # login
+        self.assertIsNotNone(link.delay_ms(control, True, 2))
+        with self.assertRaisesRegex(ValueError, "goodbye"):
+            link.validate()
+        self.assertIsNone(link.delay_ms(struct.pack("=BIIIB", 4, 3, 3, 1, 3), False, 3))
+        self.assertIsNone(link.delay_ms(b"\x06", False, 3.010))
+        self.assertIsNotNone(link.delay_ms(b"\x06", True, 3.010))
+        self.assertIsNotNone(link.delay_ms(b"\x06", False, 3.032))
+        link.validate()
+        self.assertEqual(link.dropped, 2)
 
     def test_short_burst_blocks_back_to_back_copies(self):
         link = netbench.Link("burst", 7)

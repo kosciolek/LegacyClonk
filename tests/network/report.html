@@ -73,10 +73,12 @@ el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", si
     run.fault_control && !comparing ? "Fault at control " + run.fault_control : ""].filter(Boolean).join("   /   ");
 el("traffic").textContent = comparing
     ? run.comparison.map(s => [s.label, "rate " + s.rate, run.render ? "smoothing " + s.smoothing : "",
-        s.packets.toLocaleString() + " packets", s.dropped + " dropped"].filter(Boolean).join(" · ")).join("    /    ")
+        s.packets.toLocaleString() + " packets", s.dropped + " dropped",
+        s.departure_gap_ms ? "Max departure gap " + s.departure_gap_ms + " ms" : ""].filter(Boolean).join(" · ")).join("    /    ")
     : [run.packets.toLocaleString() + " UDP packets", run.dropped + " dropped",
         run.repeated_data + " repeated", run.stale_requests + " stale requests",
-        (run.udp_payload_bytes / 1024).toFixed(1) + " KiB payload"].join("   ·   ");
+        (run.udp_payload_bytes / 1024).toFixed(1) + " KiB payload",
+        run.departure_gap_ms ? "Max departure gap " + run.departure_gap_ms + " ms" : ""].filter(Boolean).join("   ·   ");
 function table(id, headings, rows) {
     const row = (tag, values) => "<tr>" + values.map(v => "<" + tag + ">" + (v ?? "—") + "</" + tag + ">").join("") + "</tr>";
     el(id).innerHTML = row("th", ["Peer", ...headings]) + rows.map((r,i) =>

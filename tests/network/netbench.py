@@ -39,6 +39,7 @@ PROFILES = {
     "control-loss": (35, 7, 0),
     "reorder": (35, 7, 0),
     "recovery": (35, 7, 0),
+    "leave": (35, 7, 0),
     "stale": (35, 7, 0),
     "burst": (35, 7, 0),
     "step": (35, 7, 0),
@@ -63,7 +64,9 @@ def custom_profile(rtt, jitter, loss_percent):
     return name, (rtt / 2, jitter, loss_percent / 100)
 
 
-def route_profile(profile, a, b):
+def route_profile(profile, a, b, last_guest=1):
+    if profile == "leave":
+        return "leave" if (a, b) == (0, last_guest) else "wan"
     if profile == "mixed":
         return "wan" if 1 in (a, b) else "lan"
     if profile in TIMED_FAULTS and (a, b) != (0, 1):
@@ -143,6 +146,7 @@ class Link:
         self.seen = set()
         self.missing = None
         self.impaired_request = False
+        self.burst_from_host = profile != "leave"
         self.burst_end = 0
         self.types = collections.Counter()
         self.direct_after = direct_after
@@ -167,6 +171,10 @@ class Link:
                 self.repeated += 1
             elif start == nr:
                 self.types[hex(data[13])] += 1
+                # PID_ConnRe also occurs during login. Only impair a
+                # guest's goodbye after gameplay has started.
+                if self.profile == "leave" and not from_host and self.controls and data[13] == 3 and not self.burst_end:
+                    self.burst_end = now + .015
                 if control and self.profile == "control-loss":
                     drop_control = self.control_rng[from_host].random() < .02
                 if from_host and data[13] == 0x40:  # PID_Control
@@ -190,7 +198,7 @@ class Link:
                     return 1500
                 self.dropped += 1
                 return None
-        if (from_host and now < self.burst_end) or self.rng.random() < self.loss:
+        if (from_host == self.burst_from_host and now < self.burst_end) or self.rng.random() < self.loss:
             self.dropped += 1
             return None
         if control:
@@ -218,6 +226,8 @@ class Link:
             raise ValueError("did not observe the selected repair request, try more frames")
         if self.profile == "burst" and not self.dropped:
             raise ValueError("no burst triggered, try more frames")
+        if self.profile == "leave" and not self.burst_end:
+            raise ValueError("no guest goodbye observed")
         if self.profile == "step" and self.controls < self.trigger + 100:
             raise ValueError("did not complete the route change, try more frames")
 
@@ -528,6 +538,8 @@ EnableUPnP=false
     # Run a few extra frames so inputs at the end of the sample can drain.
     # Let the client leave first, otherwise it gets a "host left" dialog.
     stop = args.frames + args.warmup + (40 if host else 32)
+    if args.profile == "leave" and role != ROLES[args.players + int(args.server) - 1]:
+        stop += 120  # let the remaining players continue after the last guest exits
     env = dict(os.environ, LC_NET_TEST=f"{relay_port},{stop}",
                SDL_AUDIODRIVER="dummy", NO_PROXY="*", no_proxy="*")
     if playing and args.keyboard:
@@ -561,6 +573,8 @@ def play(args, out, roles, links):
     last_delivery = collections.defaultdict(float)
     last_ack = collections.defaultdict(int)
     timeout = time.monotonic() + 30 + .10 * (args.frames + args.warmup)
+    if args.profile == "leave":
+        timeout += 15  # retain a report even if the departing guest triggers a ping timeout
     with contextlib.ExitStack() as stack:
         def sockets():
             return [stack.enter_context(reserve(socket.SOCK_DGRAM)) for _ in roles]
@@ -654,7 +668,7 @@ def run(args, out):
     playing = roles[1:] if args.server else roles
     trigger = fault_control(args.warmup, args.rate or 1)
     uploads = [UploadQueue(*args.uplink) for _ in roles] if args.uplink else []
-    links = {(a, b): Link(route_profile(args.profile, a, b), args.seed + i, trigger,
+    links = {(a, b): Link(route_profile(args.profile, a, b, len(roles) - 1), args.seed + i, trigger,
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0),
                           uploads=(uploads[a], uploads[b]) if uploads else None)
              for i, (a, b) in enumerate(itertools.combinations(range(len(roles)), 2))}
@@ -716,6 +730,14 @@ def run(args, out):
                   dropped=sum(link.dropped for link in links.values()), stale_requests=stale_requests,
                   via_host=args.via_host, direct_after=args.direct_after, tcp_fallback=args.tcp_fallback,
                   blocked=blocked, routes=routes, peers=stats)
+    if args.profile == "leave":
+        # Preserve the normal same-length timelines. Measure the transition
+        # separately and require another 60 synchronized steps afterwards.
+        remaining = list(traces.values())[:-1]
+        check_peers(remaining, last + 72, last + 132, args.server)
+        for trace in remaining[int(args.server):]:
+            check_inputs(trace, last + 72, last + 132)
+        result["departure_gap_ms"] = max(summarize(t, last, last + 132)["max_ms"] for t in remaining)
     write_report(out, result, timelines)
     return result
 
@@ -822,6 +844,8 @@ def main():
         for field, minimum in (("present_fps", args.min_present_fps), ("motion_fps", args.min_motion_fps)):
             if minimum is not None and (stats[field] is None or stats[field] < minimum):
                 errors.append(f"{role} {field} {stats[field]} below {minimum}")
+    if result.get("departure_gap_ms", 0) > 1000:
+        errors.append(f"departure interrupted play for {result['departure_gap_ms']} ms")
     for error in errors:
         print(f"FAILED: {error}", file=sys.stderr)
     return int(bool(errors))

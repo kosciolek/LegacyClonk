@@ -200,6 +200,15 @@ These are three-player Track games with 70 ms RTT, seed 23 and one guest leaving
 
 With no outage, the standalone direct runs took 140 and 112 ms. The host still has to synchronize player removal. A crashed process or an interruption that loses both notices can still produce a long pause. Cutting the general timeout would also remove players during temporary outages.
 
+To reproduce the exit at step 170, use the following command and repeat with `--via-host`.
+
+```sh
+python3 -B tests/network/netbench.py --scenario track --profile leave --server \
+  --players 3 --frames 78 --warmup 60 --seed 23
+```
+
+The last guest leaves 32 steps after the measured window, allowing pending inputs to execute. The HTML report and `departure_gap_ms` in the summary show the longest step during this extra period. The driver fails on a gap over one second or if the remaining peers cannot complete another 60 synchronized steps with scripted input. Keep the ordinary step budgets for play before the departure.
+
 ## Where the stalls came from
 
 * The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
@@ -305,6 +314,7 @@ python3 -B tests/network/suite.py --sweep-keys --launcher ./run.sh \
 | `control-loss` | WAN with a 2% chance of dropping the first transmission of each recognized control, independently in each direction |
 | `reorder` | WAN with independent delivery order |
 | `recovery` | Drop one host control and its first repair request |
+| `leave` | Block the last guest's outgoing UDP to the host for 15 ms at departure and check that play resumes |
 | `stale` | Drop one host control and delay its first repair request until a later acknowledgment overtakes it |
 | `burst` | Block host traffic for 6 ms every 32 controls |
 | `step` | Switch from WAN to distant for 100 controls, then back |
