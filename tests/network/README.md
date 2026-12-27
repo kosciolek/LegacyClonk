@@ -340,6 +340,19 @@ By default the driver disables TCP and rejects any control received over TCP. `-
 
 The default Lava Caves scenario includes hazards and can eliminate players. For longer tests, `--scenario track` copies [a controlled scenario](Track.c4s/) into the host's test directory. It uses the installed object definitions, flat ground and 80 objects moving continuously above the players. The clients receive it over the test connection. Set `--keyboard` to see the motion in each game window. The scenario and movement sequence are fixed. `--seed` changes the network impairment.
 
+### Test a busy upload
+
+Use `--uplink KBPS QUEUE_MS` with a preset or custom link. Start with the WAN profile, repeat with `control-loss` and compare against a run with more capacity. With two guests on a separate server the following command forces the server to forward controls over a shared 128 kbit/s upload.
+
+```sh
+python3 -B tests/network/netbench.py --server --via-host --uplink 128 100 \
+  --scenario track --profile control-loss --seed 23 --frames 530 --warmup 60
+```
+
+Each process gets one outgoing queue shared by all its UDP connections. It starts at the sender's first control, after the initial lobby transfers. Each datagram takes time to transmit at the configured rate, including 48 bytes for IPv6 and UDP headers. A packet that would wait longer than the queue limit is dropped. A packet lost later on the network still consumed that capacity. This follows the [rate and packet overhead model in netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) and the [UDP guidance on aggregate traffic](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1).
+
+Inspect the upload table in `report.html` or the per-sender `uploads` in `summary.json`. Wait time excludes the current packet's own transmission time. Queue drops are included in the overall drop count. This approximates a busy connection with fixed available capacity. It does not model Wi-Fi contention, changing cross traffic, link-layer retries or TCP bandwidth.
+
 ### Compare changes
 
 Save two runs to different directories. This example compares control rates with the same build. To compare builds, use identical arguments and rebuild between runs. The comparison reads the saved logs, checks synchronization again, and overlays the per-player traces at matching frame numbers. It rejects different scenarios, player counts, network conditions, seeds or sample windows. A rate or smoothing difference is shown in the report.

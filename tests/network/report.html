@@ -15,7 +15,7 @@ section{margin:18px 0;background:white;box-shadow:0 1px 3px #0727220d;border:1px
 th:first-child,td:first-child{position:sticky;left:0;background:white}
 th,td{padding:9px 14px;border-bottom:1px solid #edf1ed}
 #detail td,#detail th{padding:8px 7px}
-#drawing:not(:empty){border-top:2px solid #e1ebe6}
+table+table:not(:empty){border-top:2px solid #e1ebe6}
 th{font-size:12px;font-weight:550;color:#506461}
 th:first-child,td:first-child{text-align:left;font-weight:650} tr:last-child td{border-bottom:0}
 .controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px}
@@ -33,7 +33,7 @@ footer{padding-bottom:24px} #info{overflow-wrap:anywhere}
 <header><b>LegacyClonk / Network test</b><span id="seed"></span></header>
 <h1 id="title"></h1>
 <p id="info"></p>
-<section class="scroll"><table id="summary"></table><table id="drawing"></table></section>
+<section class="scroll"><table id="summary"></table><table id="drawing"></table><table id="upload"></table></section>
 <p id="traffic"></p>
 <section>
 <div class="controls">
@@ -64,6 +64,7 @@ el("title").textContent = profile + " · " + players + " players" + (run.server 
 el("seed").textContent = "Seed " + run.seed;
 el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", size + " frames",
     run.link ? "±" + run.link[1] + " ms one-way jitter, " + run.link[2] + "% loss" : "",
+    run.uplink ? run.uplink[0] + " kbit/s upload per machine, " + run.uplink[1] + " ms queue" : "",
     run.direct_after ? "Direct connections blocked for " + run.direct_after + " s" : "",
     run.tcp_fallback ? "Local TCP with UDP blocked for " + run.tcp_fallback + " s" : "",
     frameMs + " ms per frame", comparing ? "" : "Control rate " + run.rate, run.render ? "Windowed" : "Headless",
@@ -91,6 +92,9 @@ if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (
     ...(motion ? ["Moving draws/s","P95 travel (px)"] : [])],
     Object.values(run.peers).map(s => [s.present_fps,s.present_p99_ms,s.input_draw_p95_ms,s.input_full_draw_p95_ms,
         ...(motion ? [s.motion_fps,s.motion_p95_px] : [])]));
+if (run.uplink) table("upload", ["Sent with headers (KiB)", "P95 queue (ms)", "Max queue (ms)", "Queue drops"],
+    roles.map(name => { const q = run.uploads[name]; return [
+        (q.wire_bytes / 1024).toFixed(1), q.p95_wait_ms, q.max_wait_ms, q.dropped]; }));
 const gaps = series[0].map((_,i) => Math.max(...series.map(s => s[i].gap_ms)));
 const worst = gaps.reduce((a,v,i) => v > gaps[a] ? i : a,0);
 const hitches = gaps.flatMap((v,i) => v > hitch ? [i] : []);

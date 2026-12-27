@@ -96,6 +96,34 @@ class LauncherTests(unittest.TestCase):
 
 
 class LinkTests(unittest.TestCase):
+    def test_upload_limit_starts_with_gameplay_and_counts_udp_and_ip_headers(self):
+        source = netbench.UploadQueue(80, 14)
+        # Upload 100 bytes at 80 kbit/s including 48 bytes of headers.
+        self.assertEqual(source.enqueue(52, 1, False), 0)
+        self.assertEqual(source.enqueue(52, 1, True), 10)
+        self.assertAlmostEqual(source.enqueue(52, 1, False), 20)
+        self.assertIsNone(source.enqueue(52, 1, False))
+        self.assertAlmostEqual(source.enqueue(52, 1.015, False), 15)
+        self.assertEqual(source.enqueue(52, 5, False), 10)
+        self.assertEqual(source.stats()["dropped"], 1)
+        self.assertEqual(source.stats()["p95_wait_ms"], 10)
+        self.assertEqual(source.stats()["wire_bytes"], 400)
+
+    def test_uploads_share_one_queue_per_sender_across_all_routes(self):
+        host, a, b = [netbench.UploadQueue(80, 4) for _ in range(3)]
+        first = netbench.Link("lan", 1, uploads=(host, a))
+        second = netbench.Link("lan", 2, uploads=(host, b))
+        control = struct.pack("=BIIIB", 4, 1, 1, 1, 0x40)
+        self.assertAlmostEqual(first.delay_ms(control, True, 1), 6.2)
+        self.assertIsNone(second.delay_ms(control, True, 1))
+        self.assertEqual(second.dropped, 1)
+        self.assertAlmostEqual(second.delay_ms(control, False, 1), 6.2)
+        with self.assertRaisesRegex(ValueError, "direct"):
+            second.validate(require_direct=True)
+        self.assertAlmostEqual(second.delay_ms(control, True, 1.030), 6.2)
+        self.assertEqual(second.repeated, 1)
+        second.validate(require_direct=True)
+
     def test_control_loss_ignores_backups_acks_and_opposite_traffic(self):
         def drops(seed, noisy):
             link = netbench.Link("control-loss", seed)
@@ -272,17 +300,23 @@ class ComparisonTests(unittest.TestCase):
             out.mkdir()
             for folder, rate, us in ((before, 2, 50000), (after, 1, 28000)):
                 folder.mkdir()
-                (folder / "summary.json").write_text(json.dumps(dict(baseline, rate=rate)))
+                queues = {role: dict(wire_bytes=rate * 100, dropped=rate, max_wait_ms=40, p95_wait_ms=10)
+                          for role in baseline["peers"]}
+                (folder / "summary.json").write_text(json.dumps(dict(baseline, rate=rate,
+                                                                     uplink=[256, 100], uploads=queues)))
                 for role in baseline["peers"]:
                     (folder / (role + ".log")).write_text(
                         "NET,tick,0,500,1,1,2,1,1,2,7,9,10,0\n"
                         f"NET,tick,{us},{us + 500},2,2,2,1,1,2,7,9,10,0\n")
+            original = (before / "summary.json").read_bytes()
             comparison = compare.compare(before, after, out)
+            self.assertEqual(comparison["uploads"]["Before Client"]["dropped"], 2)
+            self.assertEqual(comparison["uploads"]["After Host"]["dropped"], 1)
             self.assertEqual(comparison["peers"]["Before Client"]["hitches"], 1)
             self.assertEqual(comparison["peers"]["After Host"]["hitches"], 0)
             self.assertEqual([s["rate"] for s in comparison["comparison"]], [2, 1])
             self.assertIn("Before Client", (out / "report.html").read_text(encoding="utf-8"))
-            self.assertEqual(json.loads((before / "summary.json").read_text()), baseline)
+            self.assertEqual((before / "summary.json").read_bytes(), original)
 
     def test_comparison_rejects_mismatched_network_conditions(self):
         baseline = dict(profile="wan", seed=7, rate=1, mode=0, frame_ms=28, frames=600, warmup=60,
@@ -300,6 +334,8 @@ class ComparisonTests(unittest.TestCase):
             compare.check_settings(baseline, dict(baseline, tcp_fallback=25))
         with self.assertRaisesRegex(ValueError, "server"):
             compare.check_settings(baseline, dict(baseline, server=True))
+        with self.assertRaisesRegex(ValueError, "uplink"):
+            compare.check_settings(baseline, dict(baseline, uplink=[256, 100]))
 
 
 class TraceTests(unittest.TestCase):

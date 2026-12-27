@@ -97,9 +97,41 @@ def fault_control(warmup, rate):
     return math.ceil((warmup + 16) / rate) + 1
 
 
+class UploadQueue:
+    """One finite outgoing queue per machine, shared by all its UDP routes."""
+
+    def __init__(self, kbps, limit_ms):
+        self.kbps = kbps
+        self.limit_ms = limit_ms
+        self.free_at = None
+        self.waits = []
+        self.dropped = self.wire_bytes = 0
+
+    def enqueue(self, size, now, control):
+        if self.free_at is None:
+            if not control:
+                return 0  # leave lobby and initial game downloads alone
+            self.free_at = now
+        wait_ms = max(0, (self.free_at - now) * 1000)
+        if wait_ms > self.limit_ms:
+            self.dropped += 1
+            return None
+        size += 40 + 8  # IPv6 and UDP headers
+        self.waits.append(wait_ms)
+        self.wire_bytes += size
+        delay_ms = wait_ms + 8 * size / self.kbps
+        self.free_at = now + delay_ms / 1000
+        return delay_ms
+
+    def stats(self):
+        return dict(wire_bytes=self.wire_bytes, dropped=self.dropped,
+                    p95_wait_ms=percentile(self.waits, .95), max_wait_ms=percentile(self.waits, 1))
+
+
 class Link:
-    def __init__(self, profile, seed, trigger=55, direct_after=0):
+    def __init__(self, profile, seed, trigger=55, direct_after=0, uploads=None):
         self.profile = profile
+        self.uploads = uploads
         self.trigger = trigger
         self.delay, self.jitter, self.loss = PROFILES[profile]
         self.rng = random.Random(seed)
@@ -145,8 +177,12 @@ class Link:
                         self.burst_end = now + .006
             self.seen.add((from_host, nr))
             if from_host and nr == self.missing and not self.impaired_request:
-                self.dropped += 1
-                return None
+                drop_control = True
+        # A packet lost beyond the sender still consumed upload capacity.
+        upload_ms = self.uploads[0 if from_host else 1].enqueue(len(data), now, control) if self.uploads else 0
+        if upload_ms is None or drop_control:
+            self.dropped += 1
+            return None
         if self.missing is not None and not from_host and not self.impaired_request:
             if self.missing in requests(data)[1]:
                 self.impaired_request = True
@@ -154,7 +190,7 @@ class Link:
                     return 1500
                 self.dropped += 1
                 return None
-        if drop_control or (from_host and now < self.burst_end) or self.rng.random() < self.loss:
+        if (from_host and now < self.burst_end) or self.rng.random() < self.loss:
             self.dropped += 1
             return None
         if control:
@@ -165,8 +201,8 @@ class Link:
             if self.direct_after and self.first_direct_s is None:
                 self.first_direct_s = round(now - self.started, 3)
         if self.profile == "step" and self.trigger <= self.controls < self.trigger + 100:
-            return 95 + self.rng.uniform(-18, 18)
-        delay = self.delay
+            return upload_ms + 95 + self.rng.uniform(-18, 18)
+        delay = upload_ms + self.delay
         if self.profile == "asymmetric":
             delay += 25 if from_host else -25
         return delay + self.rng.uniform(-self.jitter, self.jitter)
@@ -617,8 +653,10 @@ def run(args, out):
     roles = ROLES[:args.players + int(args.server)]
     playing = roles[1:] if args.server else roles
     trigger = fault_control(args.warmup, args.rate or 1)
+    uploads = [UploadQueue(*args.uplink) for _ in roles] if args.uplink else []
     links = {(a, b): Link(route_profile(args.profile, a, b), args.seed + i, trigger,
-                          direct_after=args.tcp_fallback or (args.direct_after if a else 0))
+                          direct_after=args.tcp_fallback or (args.direct_after if a else 0),
+                          uploads=(uploads[a], uploads[b]) if uploads else None)
              for i, (a, b) in enumerate(itertools.combinations(range(len(roles)), 2))}
     received, stale_requests, blocked = play(args, out, roles, links)
     if args.profile == "stale" and not stale_requests:
@@ -668,6 +706,7 @@ def run(args, out):
     if args.render and not all(stats[r]["present_fps"] for r in playing):
         raise ValueError("no rendered frame timings")
     result = dict(profile=args.profile, link=args.link, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
+                  uplink=args.uplink, uploads={role: q.stats() for role, q in zip(roles, uploads)},
                   frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
                   sweep_keys=args.sweep_keys, server=args.server,
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
@@ -694,6 +733,8 @@ def main():
     profile.add_argument("--profile", choices=[*PROFILES, "mixed"], help="network preset (default wan)")
     profile.add_argument("--link", type=float, nargs=3, metavar=("RTT_MS", "JITTER_MS", "LOSS_PCT"),
                          help="custom round trip, uniform one-way jitter (+/- ms) and percent packet loss")
+    parser.add_argument("--uplink", type=int, nargs=2, metavar=("KBPS", "QUEUE_MS"),
+                        help="limit each machine's total UDP upload during play and drop excess traffic")
     parser.add_argument("--players", type=int, choices=range(2, 5), default=2)
     parser.add_argument("--server", action="store_true", help="add a headless host with no local player")
     routing = parser.add_mutually_exclusive_group()
@@ -727,6 +768,8 @@ def main():
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
+    if args.uplink and min(args.uplink) <= 0:
+        parser.error("--uplink needs a positive rate in kbit/s and a positive queue limit in ms")
     for key in ("launcher", "host_launcher"):
         launcher = getattr(args, key)
         if launcher:

@@ -17,6 +17,8 @@ def check_settings(before, after):
             raise ValueError(f"{field} differs: {before[field]} vs {after[field]}")
     if before.get("sweep_keys", False) != after.get("sweep_keys", False):
         raise ValueError("sweep_keys differs between runs")
+    if before.get("uplink") != after.get("uplink"):
+        raise ValueError("uplink differs between runs")
     for field in ("direct_after", "tcp_fallback", "server"):
         if before.get(field, 0) != after.get(field, 0):
             raise ValueError(f"{field} differs between runs")
@@ -30,7 +32,7 @@ def compare(before, after, out):
     roles = netbench.ROLES[:len(runs[0]["peers"])]
     if set(roles) != set(runs[0]["peers"]):
         raise ValueError("expected two game runs, got unexpected peer names")
-    result = dict(runs[1], peers={}, comparison=[])
+    result = dict(runs[1], peers={}, uploads={}, comparison=[])
     first, last = result["warmup"], result["warmup"] + result["frames"]
     timelines = {}
     for folder, run, label in zip((before, after), runs, ("Before", "After")):
@@ -41,6 +43,8 @@ def compare(before, after, out):
             name = f"{label} {role}"
             timelines[name] = []
             result["peers"][name] = netbench.summarize(trace, first, last, timelines[name])
+            if run.get("uplink"):
+                result["uploads"][name] = run["uploads"][role]
         result["comparison"].append(dict(label=label, rate=run["rate"], smoothing=run.get("smoothing"),
                                          packets=run["packets"], dropped=run["dropped"]))
     netbench.write_report(out, result, timelines)
