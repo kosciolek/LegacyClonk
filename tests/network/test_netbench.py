@@ -1,5 +1,6 @@
 import json
 import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,6 +73,7 @@ class LauncherTests(unittest.TestCase):
             host = popen.call_args
             self.assertEqual(host.args[0][0], str(args.host_launcher))
             self.assertEqual(host.kwargs["cwd"], args.host_launcher.parent)
+            self.assertEqual(host.kwargs["stdin"], subprocess.PIPE)
             self.assertIn("/console", host.args[0])
             self.assertNotIn("LC_NET_TEST_KEYS", host.kwargs["env"])
             self.assertFalse(any(arg.endswith(".c4p") for arg in host.args[0]))

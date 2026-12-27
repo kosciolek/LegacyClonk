@@ -234,6 +234,8 @@ python3 -B tests/network/netbench.py --server --via-host --scenario track --prof
 
 Use `--host-launcher /path/to/other/run.sh` to change only the server build. The host and clients need compatible versions and test hooks. The host supplies the control rate. Specify `--rate 2` to check a host that still batches two simulation steps per control.
 
+The default server is a desktop build running with `/console`. To test the standalone server, build a second copy with `-DUSE_CONSOLE=ON` and pass its launcher with `--host-launcher`. On macOS, launch it from the directory containing `System.c4g` and the other game data. The driver keeps the server's command input open for the duration of the match, including when it has no terminal.
+
 ### Select a network profile
 
 | Profile | Simulated conditions |

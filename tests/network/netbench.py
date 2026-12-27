@@ -501,8 +501,10 @@ EnableUPnP=false
     else:
         cmd.append(f"/join:[{LOOPBACK}]:{ref_port}")
     with (out / (role + ".log")).open("wb") as stream:
+        # A dedicated console server polls stdin for commands. Keep its
+        # pipe open even if the driver itself runs without a terminal.
         return subprocess.Popen(cmd, cwd=launcher.parent if launcher else ROOT,
-                                env=env, stdout=stream, stderr=subprocess.STDOUT)
+                                env=env, stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT)
 
 
 def play(args, out, roles, links):
@@ -590,6 +592,7 @@ def play(args, out, roles, links):
                 if process.poll() is None:
                     process.kill()
                 process.wait()
+                process.stdin.close()
     return received, stale_requests, blocked
 
 
