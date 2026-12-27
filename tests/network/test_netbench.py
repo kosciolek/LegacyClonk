@@ -13,6 +13,15 @@ import suite
 
 
 class SuiteTests(unittest.TestCase):
+    def test_console_launcher_only_overrides_nonplaying_hosts(self):
+        executable = Path("server build") / "run.sh"
+        for case in suite.CASES:
+            args = suite.arguments(case, 7, True, executable)
+            if "--server" in args:
+                self.assertEqual(args[args.index("--host-launcher") + 1], str(executable))
+            else:
+                self.assertNotIn("--host-launcher", args)
+
     def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
         client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, input_p95_ms=83, input_draw_p95_ms=86)
         server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None)

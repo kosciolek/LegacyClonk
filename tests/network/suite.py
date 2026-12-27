@@ -23,11 +23,13 @@ CASES = {
 }
 
 
-def arguments(name, seed, sweep_keys):
+def arguments(name, seed, sweep_keys, host_launcher=None):
     options, queued, drawn = CASES[name]
     args = ["--scenario", "track", "--frames", "530", "--warmup", "60", "--seed", str(seed),
             "--max-p99-ms", "45" if name == "loss" else "38",
             "--max-hitches", "10" if name == "loss" else "2", *options.split()]
+    if host_launcher and "--server" in args:
+        args.extend(["--host-launcher", str(host_launcher)])
     if sweep_keys:
         return [*args, "--sweep-keys", "--max-input-draw-ms", str(drawn), "--min-motion-fps", "55"]
     return [*args, "--max-input-ms", str(queued)]
@@ -61,9 +63,11 @@ def main():
     parser.add_argument("--seed", type=int, default=23)
     parser.add_argument("--sweep-keys", action="store_true", help="open game windows and measure SDL key latency")
     parser.add_argument("--launcher", type=Path, help="game launcher to pass to netbench")
+    parser.add_argument("--host-launcher", type=Path, help="override the non-playing server in the two server cases")
     args = parser.parse_args()
-    if args.launcher and not args.launcher.is_file():
-        parser.error("could not find the specified game launcher")
+    for launcher in (args.launcher, args.host_launcher):
+        if launcher and not launcher.is_file():
+            parser.error(f"could not find launcher {launcher}")
     if args.before:
         try:
             check_baseline(args.before, args.seed, args.sweep_keys)
@@ -82,7 +86,7 @@ def main():
     for name in CASES:
         folder = out / name
         command = [sys.executable, "-B", str(Path(__file__).with_name("netbench.py")), "--out", str(folder),
-                   *arguments(name, args.seed, args.sweep_keys)]
+                   *arguments(name, args.seed, args.sweep_keys, args.host_launcher)]
         if args.launcher:
             command.extend(["--launcher", str(args.launcher)])
         process = subprocess.run(command, stdout=subprocess.DEVNULL)

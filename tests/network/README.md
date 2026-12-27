@@ -251,6 +251,13 @@ Use `--host-launcher /path/to/other/run.sh` to change only the server build. The
 
 The default server is a desktop build running with `/console`. To test the standalone server, build a second copy with `-DUSE_CONSOLE=ON` and pass its launcher with `--host-launcher`. On macOS, launch it from the directory containing `System.c4g` and the other game data. The driver keeps the server's command input open for the duration of the match, including when it has no terminal.
 
+The regression suite also accepts `--host-launcher`. It applies the override only to the non-playing hosts in the two server cases. All playing hosts and clients use the regular launcher.
+
+```sh
+python3 -B tests/network/suite.py --sweep-keys --launcher ./run.sh \
+  --host-launcher /path/to/standalone/run.sh
+```
+
 ### Select a network profile
 
 | Profile | Simulated conditions |
