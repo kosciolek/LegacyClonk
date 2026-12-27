@@ -334,9 +334,9 @@ def write_report(out, result, timelines):
         writer.writerow(["peer", *[f.name for f in dataclasses.fields(Sample)]])
         for role, samples in timelines.items():
             writer.writerows((role, *dataclasses.astuple(s)) for s in samples)
-    template = Path(__file__).with_name("report.html").read_text()
+    template = Path(__file__).with_name("report.html").read_text(encoding="utf-8")
     payload = json.dumps([result, timelines], default=vars, separators=(",", ":")).replace("<", "\\u003c")
-    (out / "report.html").write_text(template.replace("__TRACE_DATA__", payload))
+    (out / "report.html").write_text(template.replace("__TRACE_DATA__", payload), encoding="utf-8")
 
 
 def reserve(kind):

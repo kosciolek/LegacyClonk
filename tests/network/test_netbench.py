@@ -110,7 +110,7 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(comparison["peers"]["Before Client"]["hitches"], 1)
             self.assertEqual(comparison["peers"]["After Host"]["hitches"], 0)
             self.assertEqual([s["rate"] for s in comparison["comparison"]], [2, 1])
-            self.assertIn("Before Client", (out / "report.html").read_text())
+            self.assertIn("Before Client", (out / "report.html").read_text(encoding="utf-8"))
             self.assertEqual(json.loads((before / "summary.json").read_text()), baseline)
 
     def test_comparison_rejects_mismatched_network_conditions(self):
@@ -241,7 +241,8 @@ NET,tick,66000,67000,3,3,2,1,1,2,7,9,10,1
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)
             netbench.write_report(out, {"scenario": "</script>"}, {"Host": timeline})
-            html = (out / "report.html").read_text()
+            html = (out / "report.html").read_text(encoding="utf-8")
+            self.assertIn("LegacyClonk · Network test", html)
             self.assertNotIn('"</script>"', html)
             self.assertIn('gap_ms', html)
             self.assertEqual(len((out / "timeline.csv").read_text().splitlines()), 3)
