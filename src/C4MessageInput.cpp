@@ -706,6 +706,25 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 			LogNTr("Hitches (>{} ms) {} total, {} with a control wait. Waited on {}/{} steps. Rate {}, lead {} frames.",
 				1.5 * Application.iGameTickDelay, stats.hitches, stats.hitchesWithWait, stats.waits, stats.steps,
 				Game.Control.ControlRate, Game.Control.Network.getControlPreSend());
+			// Count the current control destinations. A TCP connection for
+			// file transfers can coexist with a UDP message connection.
+			unsigned udp = 0, tcp = 0, forwarded = 0, pending = 0;
+			const auto host = Game.Network.Clients.GetHost();
+			const bool canForward = !Game.Network.isHost() && host && host->getMsgConn() && host->getMsgConn()->isOpen();
+			const bool hostOnly = !Game.Network.isHost() && Game.Control.Network.GetCtrlMode() != CNM_Decentral;
+			for (auto client = Game.Network.Clients.GetNextClient(nullptr); client; client = client->getNext())
+			{
+				if (client->isLocal() || client->isRemoved()) continue;
+				if (!client->isHost() && (hostOnly || !client->isActivated())) continue;
+				const auto connection = client->getMsgConn();
+				const auto protocol = connection && connection->isOpen() ? connection->getProtocol() : P_NONE;
+				if (protocol == P_UDP) ++udp;
+				else if (protocol == P_TCP) ++tcp;
+				else if (!connection && canForward && !client->isHost()) ++forwarded;
+				else ++pending;
+			}
+			LogNTr("Current control routes, {} direct UDP, {} direct TCP, {} via host, {} pending",
+				udp, tcp, forwarded, pending);
 			return true;
 		}
 		return Game.ToggleChart();
