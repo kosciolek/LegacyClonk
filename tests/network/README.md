@@ -56,12 +56,24 @@ A second comparison used the Track scenario, 750 measured steps, 70 ms RTT and k
 | Off | 35.71 | 6 | 34.58 | 83.04 | 86.24 | 86.24 |
 | On | 71.38 | 3 | 19.53 | 82.69 | 85.63 | 100.30 |
 
+### Recovering a direct route in group games
+
+The Track test blocked direct client connections for 25 seconds on the 70 ms RTT profile, with seed 23, 60 warmup frames and 1,800 measured steps. The old three-player build continued to forward through the host for the rest of the run. The updated clients resumed direct traffic in both directions. The table compares the slowest client's P95 key-to-first-draw time during the first 300 and last 500 measured steps. The host already had direct connections.
+
+| Players | First direct control on each pair | Early P95 | Late P95 | Hitches across all players |
+| --- | --- | ---: | ---: | ---: |
+| 3 | 26.1 s | 141.8 ms | 85.5 ms | 1 |
+| 4 | 25.1–25.2 s | 141.4 ms | 85.9 ms | 0 |
+
+The three-player host had one 46.5 ms step when a client reduced its lead from three frames to two. Removing a whole frame from the send queue can briefly stretch the gap between controls. If this happens often on changing routes, test spreading the adjustment over several steps.
+
 ## Where the stalls came from
 
 * The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
 * A ready control could set a flag while the Unix main loop was blocked in `poll`. Missing a deadline by a few milliseconds could cost an entire frame. The main thread now arms a wakeup for the specific missing tick under the control lock. Completion posts a main-thread event and checks that the same tick is still blocked. SDL input arriving during the wait is collected before the next update.
 * [The input scheduler](../../src/C4ControlTiming.h) considers the slowest active direct peer, the full host round trip for a central client and a conservative estimate for forwarding. A first measured ping primes the estimate. Variation in control readiness and repeated misses can increase the lead. A stable lower delay allows the lead to shrink, with faster recovery from large overshoots. Racing to catch up with an intentional buffer would undo its benefit.
 * The reliable UDP stream delivers packets in sequence. A lost file-status reply can therefore delay movement. Polling for all file statuses now runs on demand for downloads or a visible progress display. Status changes and new connections still trigger updates.
+* A client can reach another player through the host or use TCP when direct UDP is unavailable. The engine used to stop trying a direct address after the initial attempts. A path that opened later could go unused for the rest of the game. With a working fallback, the client now keeps trying its known UDP addresses, backing off to one attempt per peer every 48 seconds. The existing connection remains usable throughout.
 * A newer cumulative acknowledgment can overtake an older request for the same fragment. The sender now ignores already acknowledged requests. For an outstanding gap the receiver allows 12 ms for reordering and requests any missing fragments. It retries a single small gap once after 32 ms in case the request itself was lost. Further retries start at 120 ms and back off to the one-second heartbeat. If unacknowledged traffic goes quiet for 90 ms the sender announces its sequence number once. This can reveal a lost final packet even when there is no later data.
 * [Backup copies](../../src/C4DatagramTiming.h) start after a retransmission request. They reuse the original sequence number after 10 ms. The receiver's existing deduplication keeps each command single. Protection lasts eight seconds after an isolated incident. Further incidents during protection or within eight seconds of expiry extend it to 60 seconds. It covers packets up to 128 bytes, with a sustained limit of 40 copies per second per peer and room for a three-packet burst. It stops when the acknowledgment backlog grows. A first loss or a longer outage can still stall lockstep.
 * [Motion smoothing](../../src/C4Presentation.h) uses the last completed movement and camera adjustment. It draws halfway between known positions on the simulation tick, then the current position half a step later. It rounds to whole pixels and skips large jumps above 12 pixels per axis, parallax layers, contained objects and static backgrounds. It never advances game logic or predicts actions. The cost is up to half a step of visual delay for interpolated motion. The extra draw yields to simulation and network events, skips late deadlines and backs off on repeated slow draws. Menus, fast-forward, single-player and replay retain normal pacing.
@@ -130,6 +142,8 @@ Delays are uniform within the indicated range. The relay preserves packet order 
 python3 -B tests/network/netbench.py --profile jitter --rate 2 --seed 19
 python3 -B tests/network/netbench.py --profile mixed --players 3
 python3 -B tests/network/netbench.py --profile wan --players 3 --via-host
+python3 -B tests/network/netbench.py --profile wan --players 3 --direct-after 25 \
+  --scenario track --sweep-keys --frames 1800
 python3 -B tests/network/netbench.py --profile wan --players 4 --mode 1
 python3 -B tests/network/netbench.py --profile wan --players 4 --scenario track --frames 2000
 python3 -B tests/network/netbench.py --profile asymmetric
@@ -146,6 +160,8 @@ python3 -B tests/network/netbench.py --profile wan --keyboard --min-present-fps 
 ```
 
 Use `--mode 0` for decentralized, `--mode 1` for central and `--mode 2` for experimental asynchronous controls. `--via-host` blocks direct client-to-client traffic. A relative `--scenario` is resolved in the game data directory. Choose a scenario that can start the requested number of players automatically. Use enough frames for the fault to occur, particularly at higher control rates.
+
+With three or four players, `--direct-after 25` blocks each client pair's direct path for 25 seconds from its first attempt. The game can keep using the host. The test requires direct control packets in both directions after each path reopens. Look at `routes` in the summary for the blocked count and elapsed time to the first direct control (`first_direct_s`). Allow enough time for a connection attempt after the block.
 
 The default Lava Caves scenario includes hazards and can eliminate players. For longer tests, `--scenario track` copies [a controlled scenario](Track.c4s/) into the host's test directory. It uses the installed object definitions, flat ground and 80 objects moving continuously above the players. The clients receive it over the test connection. Set `--keyboard` to see the motion in each game window. The scenario and movement sequence are fixed. `--seed` changes the network impairment.
 

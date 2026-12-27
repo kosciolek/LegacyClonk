@@ -9,6 +9,21 @@ import compare
 
 
 class LinkTests(unittest.TestCase):
+    def test_temporary_block_requires_direct_controls_after_route_reopens(self):
+        link = netbench.Link("wan", 9, direct_after=25)
+        control = struct.pack("=BIIIB", 4, 1, 1, 1, 0x40)
+        self.assertIsNone(link.delay_ms(control, True, 10))
+        self.assertIsNone(link.delay_ms(control, False, 34.99))
+        self.assertEqual(link.blocked, 2)
+        self.assertEqual(link.dropped, 0)
+        self.assertIsNotNone(link.delay_ms(b"handshake", True, 35))
+        with self.assertRaisesRegex(ValueError, "direct"):
+            link.validate()
+        self.assertIsNotNone(link.delay_ms(control, True, 37))
+        self.assertIsNotNone(link.delay_ms(control, False, 37.5))
+        self.assertEqual(link.first_direct_s, 27)
+        link.validate()
+
     def test_asymmetric_link_does_not_change_the_average_round_trip(self):
         link = netbench.Link("asymmetric", 11)
         for _ in range(50):
@@ -123,6 +138,8 @@ class ComparisonTests(unittest.TestCase):
                 compare.check_settings(baseline, dict(baseline, **{field: value}))
         with self.assertRaisesRegex(ValueError, "sweep"):
             compare.check_settings(baseline, dict(baseline, sweep_keys=True))
+        with self.assertRaisesRegex(ValueError, "direct_after"):
+            compare.check_settings(baseline, dict(baseline, direct_after=25))
 
 
 class TraceTests(unittest.TestCase):

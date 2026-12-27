@@ -129,14 +129,21 @@ bool C4Network2Client::DoConnectAttempt(C4Network2IO *pIO)
 	if (isLocal()) { iNextConnAttempt = 0; return true; }
 	// msg and data connected? Nothing to do
 	if (getMsgConn() != getDataConn()) { iNextConnAttempt = time(nullptr) + 10; return true; }
-	// too early?
-	if (iNextConnAttempt && iNextConnAttempt > time(nullptr)) return true;
+	const auto now = time(nullptr);
+	if (iNextConnAttempt && iNextConnAttempt > now) return true;
+	// A temporary outage during the initial attempts must not force an
+	// entire match through the host or over TCP. Only keep probing known
+	// UDP addresses while we have a working route to this client.
+	const auto host = pParent->GetHost();
+	const bool haveRoute = isConnected() || (!isHost() && host && host->isConnected());
 	// find address to try
 	int32_t iBestAddress = -1;
 	for (int32_t i = 0; const auto &addr : Addresses)
 	{
 		// valid address?
 		if (!addr.Addr.GetAddr().IsNullHost()
+			&& (addr.ConnectionAttempts <= C4NetClientConnectAttempts ||
+				(haveRoute && addr.Addr.GetProtocol() == P_UDP))
 			// no connection for this protocol?
 			&& (!pDataConn || addr.Addr.GetProtocol() != pDataConn->getProtocol())
 			&& (!pMsgConn || addr.Addr.GetProtocol() != pMsgConn->getProtocol())
@@ -150,16 +157,18 @@ bool C4Network2Client::DoConnectAttempt(C4Network2IO *pIO)
 		}
 		++i;
 	}
-	// too many attempts or nothing found?
-	if (iBestAddress < 0 || Addresses[iBestAddress].ConnectionAttempts > C4NetClientConnectAttempts)
+	if (iBestAddress < 0)
 	{
-		iNextConnAttempt = time(nullptr) + 10; return true;
+		iNextConnAttempt = now + 10; return true;
 	}
-	// save attempt
-	++Addresses[iBestAddress].ConnectionAttempts;
-	iNextConnAttempt = time(nullptr) + C4NetClientConnectInterval;
-	auto addr = Addresses[iBestAddress].Addr.GetAddr();
-	const auto addrProtocol = Addresses[iBestAddress].Addr.GetProtocol();
+	// Preserve the initial six-second cadence, then back off to one
+	// attempt per peer every 48 seconds on permanently blocked paths.
+	auto &candidate = Addresses[iBestAddress];
+	const int backoff = std::clamp<int>(candidate.ConnectionAttempts - C4NetClientConnectAttempts, 0, 3);
+	++candidate.ConnectionAttempts;
+	iNextConnAttempt = now + (C4NetClientConnectInterval << backoff);
+	auto addr = candidate.Addr.GetAddr();
+	const auto addrProtocol = candidate.Addr.GetProtocol();
 
 	// Try TCP simultaneous open if the stars align right
 	if (addr.GetFamily() == C4NetIO::addr_t::IPv6 && // Address needs to be IPv6...
@@ -268,8 +277,10 @@ bool C4Network2Client::AddAddr(const C4Network2Address &addr, bool fAnnounce, bo
 	{
 		Addresses.emplace_back(addr);
 	}
-	// attempt to use this one
-	if (!iNextConnAttempt) iNextConnAttempt = time(nullptr);
+	// A fresh address need not wait for an old address's long backoff.
+	const auto now = time(nullptr);
+	if (!iNextConnAttempt) iNextConnAttempt = now;
+	else iNextConnAttempt = std::min(iNextConnAttempt, now + C4NetClientConnectInterval);
 	// announce
 	if (fAnnounce)
 		if (!pParent->BroadcastMsgToConnClients(MkC4NetIOPacket(PID_Addr, C4PacketAddr(getID(), addr))))

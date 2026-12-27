@@ -17,6 +17,8 @@ def check_settings(before, after):
             raise ValueError(f"{field} differs: {before[field]} vs {after[field]}")
     if before.get("sweep_keys", False) != after.get("sweep_keys", False):
         raise ValueError("sweep_keys differs between runs")
+    if before.get("direct_after", 0) != after.get("direct_after", 0):
+        raise ValueError("direct_after differs between runs")
     if before["peers"].keys() != after["peers"].keys():
         raise ValueError("the two runs have different peers")
 

@@ -69,7 +69,7 @@ def fault_control(warmup, rate):
 
 
 class Link:
-    def __init__(self, profile, seed, trigger=55):
+    def __init__(self, profile, seed, trigger=55, direct_after=0):
         self.profile = profile
         self.trigger = trigger
         self.delay, self.jitter, self.loss = PROFILES[profile]
@@ -80,15 +80,30 @@ class Link:
         self.impaired_request = False
         self.burst_end = 0
         self.types = collections.Counter()
+        self.direct_after = direct_after
+        self.started = self.first_direct_s = None
+        self.blocked = 0
+        self.direct_senders = set()
 
     def delay_ms(self, data, from_host, now=0):
         self.bytes += len(data)
+        if self.direct_after:
+            if self.started is None:
+                self.started = now
+            if now - self.started < self.direct_after:
+                self.blocked += 1
+                return None
         if len(data) >= 14 and data[0] == 4:
             nr, start = struct.unpack_from("=II", data, 1)
             if (from_host, nr) in self.seen:
                 self.repeated += 1
             elif start == nr:
                 self.types[hex(data[13])] += 1
+                if self.direct_after and data[13] == 0x40:
+                    # Here from_host denotes the direction between two clients.
+                    self.direct_senders.add(from_host)
+                    if self.first_direct_s is None:
+                        self.first_direct_s = round(now - self.started, 3)
                 if from_host and data[13] == 0x40:  # PID_Control
                     self.controls += 1
                     if self.profile in ("recovery", "stale") and self.controls == self.trigger:
@@ -117,6 +132,8 @@ class Link:
         return delay + self.rng.uniform(-self.jitter, self.jitter)
 
     def validate(self, measured_controls=None):
+        if self.direct_after and len(self.direct_senders) != 2:
+            raise ValueError("both clients must resume direct controls after the block, try more frames")
         if self.profile in TIMED_FAULTS and measured_controls is not None:
             end = self.trigger + (100 if self.profile == "step" else 0)
             if end > measured_controls:
@@ -513,7 +530,8 @@ def play(args, out, roles, links):
 def run(args, out):
     roles = ROLES[:args.players]
     trigger = fault_control(args.warmup, args.rate or 1)
-    links = {(a, b): Link(route_profile(args.profile, a, b), args.seed + i, trigger)
+    links = {(a, b): Link(route_profile(args.profile, a, b), args.seed + i, trigger,
+                          direct_after=args.direct_after if a else 0)
              for i, (a, b) in enumerate(itertools.combinations(range(args.players), 2))}
     received, stale_requests, blocked = play(args, out, roles, links)
     if args.profile == "stale" and not stale_requests:
@@ -524,7 +542,9 @@ def run(args, out):
         if a == 0 and not link.controls:
             raise ValueError(f"no host controls relayed to {roles[b]}")
         types.update(link.types)
+        blocked += link.blocked
         routes[f"{roles[a]}-{roles[b]}"] = dict(profile=link.profile, data=len(link.seen),
+                blocked=link.blocked, first_direct_s=link.first_direct_s,
                 dropped=link.dropped, repeated=link.repeated, bytes=link.bytes)
     traces = {}
     for role in roles:
@@ -563,7 +583,7 @@ def run(args, out):
                   fault_control=trigger if args.profile in TIMED_FAULTS else None,
                   smoothing="off" if args.no_smoothing else "host" if args.smooth_host else "default",
                   dropped=sum(link.dropped for link in links.values()), stale_requests=stale_requests,
-                  via_host=args.via_host, blocked=blocked, routes=routes, peers=stats)
+                  via_host=args.via_host, direct_after=args.direct_after, blocked=blocked, routes=routes, peers=stats)
     write_report(out, result, timelines)
     return result
 
@@ -578,7 +598,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=[*PROFILES, "mixed"], default="wan")
     parser.add_argument("--players", type=int, choices=range(2, 5), default=2)
-    parser.add_argument("--via-host", action="store_true", help="block direct connections between clients")
+    routing = parser.add_mutually_exclusive_group()
+    routing.add_argument("--via-host", action="store_true", help="block direct connections between clients")
+    routing.add_argument("--direct-after", type=int, default=0, metavar="SECONDS",
+                         help="initially block direct client connections, then require controls in both directions")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--frames", type=int, default=500)
     parser.add_argument("--warmup", type=int, default=80)
@@ -604,8 +627,10 @@ def main():
     args = parser.parse_args()
     if args.sweep_keys:
         args.keyboard = True
-    if args.via_host and args.players < 3:
-        parser.error("--via-host requires at least two clients (--players 3 or 4)")
+    if (args.via_host or args.direct_after) and args.players < 3:
+        parser.error("host forwarding requires at least two clients (--players 3 or 4)")
+    if args.direct_after < 0 or (args.direct_after and args.mode != 0):
+        parser.error("--direct-after needs positive seconds and decentralized controls")
     if (args.keyboard or args.no_smoothing or args.smooth_host or args.min_present_fps is not None
             or args.min_motion_fps is not None
             or args.max_input_draw_ms is not None or args.max_p99_present_ms is not None):
