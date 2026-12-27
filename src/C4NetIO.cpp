@@ -2844,6 +2844,14 @@ bool C4NetIOUDP::Peer::Check(bool fForceCheck)
 		else
 			recheckDelay = iAskCnt == 1 && !iMCAskCnt && iRIPacketCounter - iIPacketCounter <= 3
 				? QuickRecheckMs : InitialRecheckMs;
+		if (recheckDelay == QuickRecheckMs)
+		{
+			// A gap can be the first indication of loss on either side
+			// of the link. Protect the return path on this first request,
+			// after the reorder window and never for a retry or a backlog.
+			CStdLock OutLock(&OutCSec);
+			backup.OnLoss(now);
+		}
 		iNextReCheck = iEAskCnt ? now + recheckDelay : 0;
 	}
 	// something to ask for? (or check forced?)

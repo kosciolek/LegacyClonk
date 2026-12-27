@@ -280,6 +280,20 @@ int main()
 	assert(backup.Take() == 12);
 	assert(!backup.Schedule(159000, 13, 24, 4));
 
+	// If we request a missing control and the peer requests one too,
+	// count them as a single brief outage. A later request on either
+	// side still has the history needed to extend protection.
+	C4DatagramBackup reverse;
+	reverse.OnLoss(1000);
+	assert(reverse.Schedule(1001, 1, 24, 5));
+	assert(reverse.Take() == 1);
+	reverse.OnLoss(1100);
+	assert(!reverse.Schedule(9100, 2, 24, 5));
+	reverse.OnLoss(9200);
+	assert(reverse.Schedule(20600, 3, 24, 5));
+	assert(reverse.Take() == 3);
+	assert(!reverse.Schedule(69200, 4, 24, 5));
+
 	// A four-player host can send its own and two forwarded controls
 	// to one peer every step. These tiny packets should all fit, even
 	// with a ping and pong in the same burst.

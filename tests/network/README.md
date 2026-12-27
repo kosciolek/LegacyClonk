@@ -156,6 +156,24 @@ These are paired Track runs with host forwarding, 2% independent loss, 70 ms RTT
 
 These runs measure busy forwarding links. Direct links carry fewer messages and can still lose the first packet before protection starts. In one four-player direct comparison with seed 23, the worst player had 10 hitches before and 14 after. When packet counts change, even the same seed drops different controls. Repeat across seeds and check the number of unprotected losses.
 
+### Protecting both directions after a loss
+
+The first request for a single missing fragment now activates protection in the return direction too. It must survive the 12 ms reorder window, have at most three outstanding incoming fragments and be eligible for a quick retry. Larger gaps and repeated requests cannot activate the reverse path. Both directions use the same local loss history. In a trial with separate eight-second windows, the second wave of uncovered losses raised P95 input delay on several direct connections.
+
+These are paired `--profile control-loss --scenario track --warmup 60 --frames 720` runs. The earlier build includes the byte budget and earlier acknowledgments. Each pair dropped the same number of original controls. All backups and repair requests could pass. The table shows the highest hitch count on any process and the worst P95 time from queuing to execution on a playing client. Traffic includes startup and shutdown.
+
+| Route | Seed | Dropped | Hitches before → after | P95 input before → after (ms) | Datagrams before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 players, playing host | 23 | 28 | 3 → 1 | 86.25 → 58.99 | 3,446 → 3,589 |
+| 2 guests, direct | 23 | 96 | 8 → 4 | 88.62 → 88.08 | 10,185 → 10,742 |
+| 2 guests, direct | 19 | 90 | 9 → 3 | 95.23 → 58.20 | 10,192 → 10,695 |
+| 2 guests, forwarded | 23 | 91 | 7 → 0 | 152.27 → 114.05 | 10,197 → 10,618 |
+| 2 guests, forwarded | 19 | 85 | 5 → 3 | 122.48 → 114.61 | 10,279 → 10,493 |
+| 4 players, direct | 23 | 193 | 14 → 5 | 113.85 → 104.66 | 20,696 → 21,337 |
+| 4 players, forwarded | 23 | 201 | 10 → 2 | 179.70 → 118.23 | 20,186 → 20,864 |
+
+This trades extra traffic for fewer stalls. If the loss is entirely one-way, copies in the healthy direction can be unnecessary. The same size, rate and outstanding-data limits apply. Use the ordinary `loss` profile as a separate test of lost backups, acknowledgments and repairs.
+
 ### Recovering UDP while TCP stays connected
 
 The TCP fallback test uncovered two additional cases. Simultaneous TCP connections could fill both the message and data slots. Checking the protocols allows a missing UDP connection to be tried. Also, a failed UDP handshake could leave its address marked as closed for several seconds, long enough to reject the other peer's next retry. Failed handshakes now expire on the next cleanup pass. Established connections retain the packet log recovery period.
