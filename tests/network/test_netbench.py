@@ -309,6 +309,20 @@ NET,tick,56000,56500,42,21,2,1,1,2,7,9,10,1
             with self.assertRaisesRegex(ValueError, "input deadline"):
                 netbench.check_peers([data] * players, 1, 2)
 
+    def test_only_the_two_clients_can_sample_input_on_a_server(self):
+        def trace(players, sampling=False):
+            return netbench.read_trace(
+                f"NET,settings,1,0,28\nNET,tick,0,500,1,1,2,1,1,{players},7,9,10,1\n" +
+                ("NET,sample,1,14000,1\n" if sampling else "") +
+                f"NET,tick,28000,29000,2,2,2,1,1,{players},7,9,10,1\n")
+        idle = trace(2)
+        player = trace(2, True)
+        netbench.check_peers([idle, player, player], 1, 2, server=True)
+        with self.assertRaisesRegex(ValueError, "Host.*input deadline"):
+            netbench.check_peers([player, player, player], 1, 2, server=True)
+        with self.assertRaisesRegex(ValueError, "Client.*input deadline"):
+            netbench.check_peers([trace(3)] + [trace(3, True)] * 3, 1, 2, server=True)
+
     def test_input_sampling_counts_only_measured_steps(self):
         data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
 NET,sample,0,14000,1

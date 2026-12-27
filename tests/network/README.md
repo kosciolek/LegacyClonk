@@ -6,7 +6,7 @@ LegacyClonk runs the same game on each machine. In the default decentralized mod
 
 * Use the decentralized mode with direct UDP connections where possible. If two clients cannot connect to each other, the host can forward their messages.
 * **Control rate 1** sends input each simulation frame. This is the new default for hosts without an explicit setting. An existing host can select it in the lobby. Rate 2 batches two steps and may be useful when packet rate is constrained. All players follow the host's rate.
-* With two players on separate machines, rate 1 and a direct UDP connection, an empty packet can pick up a key pressed a little later in the same step. This works independently of motion smoothing. Groups, spectators and central or asynchronous games keep their usual send schedule.
+* With two players on separate machines and rate 1, an empty UDP packet can pick up a key pressed a little later in the same step. This works with a playing host or a separate server, including when that server forwards the controls. Groups, spectators and central or asynchronous games keep their usual send schedule.
 * **SmoothNetworkMotion** in the Graphics section enables a second draw when there is time. Set it to false to compare presentation costs on slower machines. This is local to each player.
 * Type `/chart timing` in the in-game chat to see recent step and draw rates, P99 and maximum step gaps, hitch count, steps that waited on controls, control rate and input lead. This local command reports up to 180 completed intervals, about five seconds. The usual `/chart` still opens the graphs.
 * The connection display's `l` counter reports UDP fragments requested in the last statistics interval, about one second. A retry can count the same fragment twice. A successful backup can hide a drop from the receiver entirely.
@@ -101,6 +101,19 @@ Each column reports the worse **playing client**. The first draw can contain an 
 | Through server | Original, 2 | 27.43 | 141.42 | 93 | 225.89 | 225.89 |
 | Through server | Updated, 2 | 35.71 | 30.28 | 0 | 169.71 | 184.05 |
 | Through server | Updated, 1 | 35.70 | 30.67 | 0 | 141.57 | 157.21 |
+
+The scheduler can also leave an empty control open on the two playing clients when the third participant is a non-playing host. This requires measured UDP connections to the server and, when connected directly, to the other player. The server continues sending on its regular schedule. A missing direct route uses the existing estimate for the two forwarding legs.
+
+The next comparison isolates that extra input time at rate 1. Both players and the server were updated together. The 50 ms link had 6 ms of jitter each way and the 70 ms link had 7 ms. There were no hitches on any of the three machines in these runs.
+
+| Route | P95 key to first draw before (ms) | After (ms) | P99 step after (ms) |
+| --- | ---: | ---: | ---: |
+| Direct, 50 ms RTT | 86.41 | 68.37 | 30.55 |
+| Through server, 50 ms RTT | 114.75 | 100.52 | 30.37 |
+| Direct, 70 ms RTT | 85.79 | 82.83 | 30.56 |
+| Through server, 70 ms RTT | 141.57 | 124.92 | 30.44 |
+
+These are individual local runs. Allowing time for later input can lead to more short waits, even with no gap over 42 ms. In the 70 ms direct case the worse player had three waits after the change and none before.
 
 ### Recovering a direct route in group games
 
@@ -285,7 +298,7 @@ For code changes, first run CTest or both fast suites. Follow with WAN, jitter a
 * Each step spans two successive advances of the simulation. A repeated attempt to advance is a wait. A hitch is a gap above 1.5 times the configured step, normally 42 ms. Averages alone can conceal a one-second freeze, so inspect the maximum as well as P99.
 * `ready_ms` is the signed time when all required controls became available relative to the first attempt at the tick. A negative value means they were early. For a late control, `resume_ms` measures the time until consumption. Large gaps with early controls point to local scheduling or processing. Check `work_ms`, which includes drawing in a graphical run.
 * Headless runs measure the time from queuing a player command to its actual execution. `--render` opens game windows. `--keyboard` schedules press and release events for each game's own SDL queue 12 ms after a step begins. `--sweep-keys` varies the requested delay from 1 to 27 ms over 27 inputs at the standard game speed. Both modes time from the actual SDL event, including any subsequent event handling. Hardware input, display scanout and real Internet routing are outside this test.
-* `deferred_sends` counts packets left open for newer input and `deferred_inputs` counts how many picked up a player command. The timeline's `sample_ms` shows when the main thread actually sent those packets relative to tick start. OS and drawing delays can push this past the intended deadline. The driver fails if any measured group, central, asynchronous or higher control rate run uses the two-player input window.
+* `deferred_sends` counts packets left open for newer input and `deferred_inputs` counts how many picked up a player command. The timeline's `sample_ms` shows when the main thread actually sent those packets relative to tick start. OS and drawing delays can push this past the intended deadline. The driver fails if the non-playing server, a group with more than two players, a central or asynchronous game or a higher control rate run uses the two-player input window.
 * In windowed runs `input_draw_p95_ms` measures from each local event to the first completed draw after execution. `input_full_draw_p95_ms` waits for a draw without interpolation. An action can be blocked by terrain or game logic, so a completed draw does not guarantee a visible change.
 * `motion_fps` counts draws per second in which at least one visible object's drawing position changed. `motion_p95_px` is the P95 of the largest change along either axis between consecutive draws. Both measurements use world coordinates after interpolation, excluding camera movement, newly visible objects, static backgrounds, parallax layers and contained objects. These measurements sample the engine's drawing coordinates. For a meaningful `--min-motion-fps` threshold, use a scenario with continuous motion such as Track.
 * The driver checks every sampled frame for active players, matching control ticks, RNG counts, object counts, aggregate crew position and an ordered checksum of object positions, velocities, actions and energy. It also checks particle counts, terrain movement and spatial index counters. It compares executed command sequences and requires the queued local inputs to execute. These checks cover selected simulation state. They cannot detect every possible divergence in terrain or script memory.

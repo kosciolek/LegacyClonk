@@ -246,7 +246,7 @@ def check_peers(traces, first, last, server=False):
     if server and traces[0].inputs:
         raise ValueError("the non-playing server queued local player input")
     for role, trace in zip(ROLES, traces):
-        if len(traces) != 2 or trace.settings[:2] != (1, 0):
+        if players != 2 or (server and role == "Host") or trace.settings[:2] != (1, 0):
             if any(first <= frame < last for frame, _, _ in trace.input_samples):
                 raise ValueError(f"{role} used the two-player input deadline outside its intended mode")
     peers = [{t.frame: t for t in trace.ticks} for trace in traces]

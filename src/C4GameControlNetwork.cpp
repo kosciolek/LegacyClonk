@@ -24,6 +24,7 @@
 #include <C4Log.h>
 #include <C4Network2Stats.h>
 #include <C4NetworkTest.h>
+#include <C4Player.h>
 
 // *** C4GameControlNetwork
 
@@ -187,13 +188,26 @@ bool C4GameControlNetwork::CanSamplePlayerInput() const
 	if (!fRunning || eMode != CNM_Decentral || iTargetTick >= 0 || pParent->ControlRate != 1 ||
 		iTargetFPS != DefaultTargetFPS || Game.FullSpeed || Game.HaltCount || Game.FrameSkip != 1 || C4GUI::IsActive())
 		return false;
-	if (Game.Clients.getClientCnt() != 2 || Game.Players.GetCount() != 2 ||
+	const int clients = Game.Clients.getClientCnt();
+	if ((clients != 2 && clients != 3) || Game.Players.GetCount() != 2 ||
 		!Game.Players.GetLocalByIndex(0) || Game.Players.GetLocalByIndex(1))
 		return false;
-	auto peer = pNetwork->Clients.GetNextClient(nullptr);
-	if (peer && peer->isLocal()) peer = peer->getNext();
-	const auto connection = peer && peer->isActivated() ? peer->getMsgConn() : nullptr;
-	return connection && connection->getProtocol() == P_UDP && connection->getPingTime() >= 0;
+	const auto remote = Game.Players.GetAtRemoteClient();
+	const auto peer = remote ? pNetwork->Clients.GetClientByID(remote->AtClient) : nullptr;
+	if (!peer || !peer->isActivated()) return false;
+	const auto measuredUDP = [](const C4Network2IOConnection *connection)
+	{
+		return connection && connection->getProtocol() == P_UDP && connection->getPingTime() >= 0;
+	};
+	if (clients == 2) return measuredUDP(peer->getMsgConn());
+
+	// Two players can use a separate host. Both must be guests, so a
+	// third player or an observer cannot enable this path. When there
+	// is no direct peer connection, CalcPerformance budgets both legs.
+	if (fHost || peer->isHost()) return false;
+	const auto host = pNetwork->Clients.GetHost();
+	return host && host->isActivated() && measuredUDP(host->getMsgConn()) &&
+		(!peer->getMsgConn() || measuredUDP(peer->getMsgConn()));
 }
 
 bool C4GameControlNetwork::DeferEmptyInput()
