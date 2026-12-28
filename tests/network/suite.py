@@ -25,6 +25,8 @@ CASES = {
     **DEFAULT_CASES,
     "server-outage": ("--server --profile peer-outage", 150, 180),
     "group-outage": ("--players 4 --profile peer-outage", 150, 180),
+    "server-upload": ("--server --profile peer-outage --uplink 128 100 --max-queue-drops 0", 180, 210),
+    "group-upload": ("--server --players 4 --profile peer-outage --uplink 512 100 --max-queue-drops 0", 180, 210),
     "server-exit": ("--server --profile leave-input", 76, 100),
     "group-exit": ("--server --players 3 --profile leave", 76, 100),
 }

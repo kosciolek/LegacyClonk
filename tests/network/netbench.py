@@ -858,11 +858,14 @@ def main():
     parser.add_argument("--max-p99-present-ms", type=float, help="P99 interval between completed draws")
     parser.add_argument("--max-gap-ms", type=float)
     parser.add_argument("--max-hitches", type=int)
+    parser.add_argument("--max-queue-drops", type=int, help="maximum packets dropped by each sender's upload queue")
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
     if args.uplink and min(args.uplink) <= 0:
         parser.error("--uplink needs a positive rate in kbit/s and a positive queue limit in ms")
+    if args.max_queue_drops is not None and (not args.uplink or args.max_queue_drops < 0):
+        parser.error("--max-queue-drops needs --uplink and a nonnegative limit")
     for key in ("launcher", "host_launcher"):
         launcher = getattr(args, key)
         if launcher:
@@ -912,6 +915,8 @@ def main():
                       input_p95_ms=args.max_input_ms, max_ms=args.max_gap_ms,
                       input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
                       hitches=args.max_hitches), server=args.server)
+    for failure in failures(result["uploads"], {"dropped": args.max_queue_drops}):
+        errors.append("upload queue " + failure)
     for role, stats in result["peers"].items():
         if args.server and role == "Host":
             continue

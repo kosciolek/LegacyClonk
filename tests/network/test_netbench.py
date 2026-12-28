@@ -37,6 +37,19 @@ class SuiteTests(unittest.TestCase):
             if profile == "peer-outage":
                 self.assertEqual(args[args.index("--max-gap-ms") + 1], "750")
 
+    def test_outage_cases_bound_queue_drops_on_every_upload(self):
+        for case, kbps in [("server-upload", 128), ("group-upload", 512)]:
+            args = suite.arguments(case, 23, False)
+            self.assertIn("--server", args)
+            self.assertEqual(args[args.index("--profile") + 1], "peer-outage")
+            self.assertEqual(args[args.index("--uplink") + 1], str(kbps))
+            self.assertEqual(args[args.index("--max-queue-drops") + 1], "0")
+            self.assertNotIn(case, suite.select_cases(None))
+        queues = {"Host": {"dropped": 1}, "Client": {"dropped": 0}, "Client2": {"dropped": 2}}
+        self.assertEqual(netbench.failures(queues, {"dropped": 0}),
+                         ["Host dropped 1 exceeds 0", "Client2 dropped 2 exceeds 0"])
+        self.assertEqual(netbench.failures(queues, {"dropped": None}), [])
+
     def test_console_launcher_only_overrides_nonplaying_hosts(self):
         executable = Path("server build") / "run.sh"
         for case in suite.CASES:
