@@ -754,9 +754,11 @@ C4Network2IOConnection *C4Network2IO::GetConnection(const C4NetIO::addr_t &addr,
 C4Network2IOConnection *C4Network2IO::GetConnectionByConnAddr(const C4NetIO::addr_t &addr, C4NetIO *pNetIO) // by both
 {
 	CStdLock ConnListLock(&ConnListCSec);
-	// search
+	// A UDP peer can try again before CheckTimeout removes a failed
+	// handshake. Let it start a fresh connection with the usual checks.
 	for (C4Network2IOConnection *pConn = pConnList; pConn; pConn = pConn->pNext)
-		if (pConn->getNetClass() == pNetIO && pConn->getConnectAddr() == addr)
+		if (pConn->getNetClass() == pNetIO && pConn->getConnectAddr() == addr &&
+			!(pConn->isFailed() && pConn->getProtocol() == P_UDP))
 			return pConn;
 	return nullptr;
 }
@@ -1184,8 +1186,8 @@ void C4Network2IO::CheckTimeout()
 				pConn->Close();
 			}
 		// A failed UDP handshake never reached half-acceptance, so there
-		// is no packet log to recover. Keeping its address here can reject
-		// a fresh handshake when the other peer retries first.
+		// is no packet log to recover. A new handshake can already use
+		// this address before we remove the failed attempt.
 		if (pConn->isClosed())
 			if ((pConn->isFailed() && pConn->getProtocol() == P_UDP) ||
 				difftime(time(nullptr), pConn->getTimestamp()) > C4NetAcceptTimeout)

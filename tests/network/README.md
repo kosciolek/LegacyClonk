@@ -242,6 +242,24 @@ Here each column gives the worse playing guest per run, averaged over seeds 7, 2
 
 The strongest result is for a lost server turn and a lost request to resend it. Ordinary player packets can still arrive late. Random loss can affect different packets across builds. On a constrained 64 kbit/s upload with 2% control loss and seed 23, backup traffic filled the queue in both runs. The worst machine's extra time in hitches rose from 10.0 to 12.9 seconds. Test upload pressure separately.
 
+### Connecting guests with different pings
+
+The first guest can try to connect while the second is still joining. If that handshake fails, the second guest can call back before the next cleanup pass. The lookup used to find the failed attempt and reject the new connection. Failed UDP handshakes now release the address immediately. A fresh attempt still goes through the normal acceptance checks. TCP, connections with packets to recover and the retry schedule are unchanged.
+
+```sh
+python3 -B tests/network/netbench.py --scenario track --server --link 70 0 0 \
+  --route Host Client2 260 0 0 --route Client Client2 25 0 0 \
+  --seed 23 --frames 200 --warmup 60 --out /tmp/lc-join
+```
+
+In `Client.log`, look for `client Client2 connected` over UDP before the first simulation step. The first attempt can fail when the guests overlap. The exact timing depends on process startup. A connection established during the final few turns can pass the usual check for direct controls. To catch the initial delay, run `python3 -B tests/network/suite.py --case server-join`. It measures 200 steps after a 10-step warmup with a 220 ms P95 queued input limit or 235 ms to the first draw with `--sweep-keys`.
+
+For six runs per build, we supplied the standalone server with `--host-launcher` and varied the RTTs. We tested 70/260/25, 70/300/25, 100/285/35, 70/230/25, 110/300/50 and 55/310/25 ms (server to each guest, then guest to guest). Four of the six earlier runs needed 5.74–5.86 seconds from the first direct attempt until a guest sent the first positive reply. All six updated runs sent that reply in under 410 ms and connected before play.
+
+For each of the 200-step runs, we took the higher P95 across the two players for each metric. Average P95 time from queuing a command to executing it fell from 258.1 to 170.1 ms locally and from 200.0 to 167.5 ms on the other client. Players had no hitches in either build. A permanently blocked path still requires forwarding.
+
+The `server-join` check caught the problem in separate headless and windowed runs. P95 queued input was 310 ms before and 170 ms after in the headless check. P95 key to first draw was 303 ms before and 193 ms after in the windowed check. With eight guests and 70 ms RTT on every link, all 36 connections were up before play in both builds. Login overlapped on 18 links in the updated run, requiring 108 handshake packets versus 72. Both runs had 59 ms P95 queued input.
+
 ### Recovering a direct route in group games
 
 The Track test blocked direct client connections for 25 seconds on the 70 ms RTT profile, with seed 23, 60 warmup frames and 1,800 measured steps. The old three-player build continued to forward through the host for the rest of the run. The updated clients resumed direct traffic in both directions. The table compares the slowest client's P95 key-to-first-draw time during the first 300 and last 500 measured steps. The host already had direct connections.
@@ -305,7 +323,7 @@ This trades extra traffic for fewer stalls. If the loss is entirely one-way, cop
 
 ### Recovering UDP while TCP stays connected
 
-The TCP fallback test uncovered two additional cases. Simultaneous TCP connections could fill both the message and data slots. Checking the protocols allows a missing UDP connection to be tried. Also, a failed UDP handshake could leave its address marked as closed for several seconds, long enough to reject the other peer's next retry. Failed handshakes now expire on the next cleanup pass. Established connections retain the packet log recovery period.
+The TCP fallback test uncovered two additional cases. Simultaneous TCP connections could fill both the message and data slots. Checking the protocols allows a missing UDP connection to be tried. Also, a failed UDP handshake could leave its address marked as closed for several seconds, long enough to reject the other peer's next retry. The cleanup pass now removes failed UDP handshakes, and [new attempts can use those addresses even sooner](#connecting-guests-with-different-pings). Established connections retain the packet log recovery period.
 
 On loopback, with UDP blocked for 25 seconds, the first two-player UDP control arrived at 25.67 seconds after the fix, down from 41.58 seconds on the same seed. Both runs had zero hitches. In a separate four-player test all six pairs resumed UDP within 26.02 seconds of each pair's first attempt. No player waited for a control in the 2,000 measured steps. Three processes had one 48–51 ms gap on the same frame while their controls were already available.
 
@@ -569,7 +587,7 @@ By default the [suite](suite.py) runs eight Track games sequentially. Four use t
 
 The console and top-level `summary.json` show the worst peer for each metric. Start with a failing case's `report.html` or open `comparison/report.html` inside the case to align the two runs by game frame. Each case has an input latency budget. The P99 step budget is 38 ms with at most two hitches per peer, or 45 ms and ten hitches under loss. Even a single gap over 200 ms fails a run, with a higher limit of 500 ms in the loss case. The windowed suite also requires at least 55 draws with movement per second on every playing machine. The command exits unsuccessfully if any case fails, even when it still produced a report. A comparison is for inspection and does not change the budgets.
 
-Use `--case` to rerun a single failure or to check a particular setup. You can compare against any earlier suite containing the selected cases. Repeating a case name runs it once.
+Use `--case` to rerun a single failure or to check a particular setup. You can compare against any earlier suite containing the selected cases. Repeating a case name runs it once. The optional [server-join test](#connecting-guests-with-different-pings) checks the first seconds of play with unequal pings to the server.
 
 ```sh
 python3 -B tests/network/suite.py --case server --case server-relay --sweep-keys

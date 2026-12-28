@@ -27,6 +27,18 @@ class SuiteTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "complete"):
                 suite.check_baseline(root, 19, False, ["server-outage", "relay"])
 
+    def test_guest_join_checks_latency_before_a_six_second_retry_can_hide_it(self):
+        args = suite.arguments("server-join", 19, False)
+        self.assertIn("--server", args)
+        self.assertNotIn("server-join", suite.select_cases(None))
+        self.assertLessEqual(int(args[args.index("--warmup") + 1]), 10)
+        self.assertLessEqual(int(args[args.index("--frames") + 1]), 200)
+        self.assertIn("--route Host Client2 260 0 0", " ".join(args))
+        self.assertIn("--route Client Client2 25 0 0", " ".join(args))
+        budget = float(args[args.index("--max-input-ms") + 1])
+        self.assertLess(170, budget)
+        self.assertLess(budget, 280)
+
     def test_recovery_cases_exercise_departures_and_live_links(self):
         for name, profile in [("server-outage", "peer-outage"), ("group-outage", "peer-outage"),
                               ("server-exit", "leave-input"), ("group-exit", "leave")]:

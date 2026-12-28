@@ -23,6 +23,7 @@ DEFAULT_CASES = {
 }
 CASES = {
     **DEFAULT_CASES,
+    "server-join": ("--server --link 70 0 0 --route Host Client2 260 0 0 --route Client Client2 25 0 0", 220, 235),
     "server-outage": ("--server --profile peer-outage", 150, 180),
     "group-outage": ("--players 4 --profile peer-outage", 150, 180),
     "server-upload": ("--server --profile peer-outage --uplink 128 100 --max-queue-drops 0", 180, 210),
@@ -44,7 +45,10 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
         p99, gap, hitches = 45, 500, 10
     elif "--profile peer-outage" in options:
         p99, gap, hitches = 50, 750, 8
-    args = ["--scenario", "track", "--frames", "530", "--warmup", "60", "--seed", str(seed),
+    # A rejected direct callback can recover a few seconds into play.
+    # Include the early turns that had to go through the distant host.
+    frames, warmup = (200, 10) if name == "server-join" else (530, 60)
+    args = ["--scenario", "track", "--frames", str(frames), "--warmup", str(warmup), "--seed", str(seed),
             "--max-p99-ms", str(p99), "--max-gap-ms", str(gap), "--max-hitches", str(hitches),
             *options.split()]
     if host_launcher and "--server" in args:
