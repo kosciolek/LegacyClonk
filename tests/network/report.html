@@ -100,11 +100,14 @@ function table(id, headings, rows, indices = all) {
 const sampling = Object.values(run.peers).some(s => s.deferred_sends);
 const assisted = Object.values(run.peers).some(s => s.assisted_steps);
 const remote = Object.values(run.peers).some(s => s.input_remote_p95_ms != null);
+const lag = Object.values(run.peers).some(s => s.step_lag_p95_ms != null);
 table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches (>" + hitch + " ms)","With wait","Hitch excess (ms)","Steps with waits","P95 input (ms)",
     ...(remote ? ["P95 remote (ms)"] : []),
+    ...(lag ? ["P95 step lag (ms)"] : []),
     ...(assisted ? ["Host-assisted steps"] : []), ...(sampling ? ["Deferred sends","With input"] : [])],
     Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.hitches_with_wait,s.hitch_excess_ms,s.waits,s.input_p95_ms,
         ...(remote ? [s.input_remote_p95_ms] : []),
+        ...(lag ? [s.step_lag_p95_ms] : []),
         ...(assisted ? [s.assisted_steps] : []), ...(sampling ? [s.deferred_sends,s.deferred_inputs] : [])]));
 const motion = Object.values(run.peers).some(s => s.motion_fps != null);
 const walking = Object.values(run.peers).some(s => s.input_presses);
@@ -125,6 +128,7 @@ const plots = [
     ["input_move_ms","First pixel of movement","Press to first horizontal movement from rest in the requested direction (ms)"],
     ["sample_ms","Extra input time","Elapsed time from tick start until a deferred packet was sent (ms)"],
     ["lead","Input lead","Simulation frames sent ahead"],
+    ...(lag ? [["step_lag_ms","Simulation lag","Time behind the first peer to advance this step in the same run (ms)"]] : []),
     ...(assisted ? [["assisted","Host assistance","1 when a host replay supplied a missing direct control"]] : []),
     ["ready_ms","Control readiness","Time relative to the deadline (ms)",0],
     ["work_ms","Simulation and drawing","Time spent in each successful update (ms)"],
@@ -148,6 +152,7 @@ function inspect(index) {
     el("frame").textContent = "Frame " + series[0].frame[current];
     table("detail", ["Gap (ms)","Input (ms)","Lead","Retries","Ready (ms)","Resume (ms)","Work (ms)",
         ...(remote ? ["Remote (ms)"] : []),
+        ...(lag ? ["Step lag (ms)"] : []),
         ...(assisted ? ["Host assistance"] : []),
         ...(sampling ? ["Sample (ms)"] : []),
         ...(walking ? ["First pixel (ms)"] : []),
@@ -157,6 +162,7 @@ function inspect(index) {
             const t = Object.fromEntries(Object.entries(s).map(([key,values]) => [key, values[current]]));
             return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
             ...(remote ? [fmt(t.input_remote_ms)] : []),
+            ...(lag ? [fmt(t.step_lag_ms)] : []),
             ...(assisted ? [t.assisted == null ? "—" : t.assisted ? "Yes" : "No"] : []),
             ...(sampling ? [fmt(t.sample_ms)] : []),
             ...(walking ? [fmt(t.input_move_ms)] : []),

@@ -74,11 +74,11 @@ class SuiteTests(unittest.TestCase):
     def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
         client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
                       input_p95_ms=83, input_remote_p95_ms=94, input_draw_p95_ms=86,
-                      input_move_p95_ms=113, motion_gap_max_ms=45)
+                      input_move_p95_ms=113, motion_gap_max_ms=45, step_lag_p95_ms=7)
         server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None,
-                      input_remote_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None)
+                      input_remote_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None, step_lag_p95_ms=95)
         peers = {"Host": server, "Client": client, "Client2": client}
-        self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32))
+        self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32, step_lag_p95_ms=95))
         self.assertEqual(netbench.failures(peers, {"p99_ms": 31, "input_p95_ms": 90}, server=True),
                          ["Host p99_ms 32 exceeds 31"])
         self.assertEqual(netbench.failures(peers, {"input_remote_p95_ms": 93}, server=True),
@@ -133,12 +133,12 @@ class SuiteTests(unittest.TestCase):
     def test_suite_reports_worst_peer_per_metric(self):
         host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
                     input_p95_ms=83, input_remote_p95_ms=91, input_draw_p95_ms=None,
-                    input_move_p95_ms=None, motion_gap_max_ms=None)
+                    input_move_p95_ms=None, motion_gap_max_ms=None, step_lag_p95_ms=25)
         client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, hitch_excess_ms=0, input_p95_ms=55)
         result = suite.worst({"Host": host, "Client": client})
         self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1, hitch_excess_ms=15,
                                       input_p95_ms=83, input_remote_p95_ms=91, input_draw_p95_ms=None,
-                                      input_move_p95_ms=None, motion_gap_max_ms=None))
+                                      input_move_p95_ms=None, motion_gap_max_ms=None, step_lag_p95_ms=25))
 
 
 class LauncherTests(unittest.TestCase):
@@ -796,6 +796,28 @@ NET,present,56500,3,0,0,3
         self.assertEqual(stats["motion_fps"], 53.57)
         self.assertEqual(stats["motion_p95_px"], 6)
         self.assertEqual([s.max_motion_px for s in timeline], [6, 3])
+
+    def test_simulation_lag_uses_first_successful_step_and_includes_server(self):
+        def trace(times):
+            return netbench.read_trace("".join(
+                f"NET,tick,{t},{t + 500},{f},{f},1,1,1,2,7,9,10,0\n" for f, t in times))
+
+        # The host reaches frame 2 before its retry at 110 ms. The
+        # retry is part of the wait for frame 3, not another advance.
+        host = trace([(1, 20000), (2, 80000), (2, 110000), (3, 125000)])
+        a = trace([(1, 5000), (2, 34000), (3, 64000)])
+        b = trace([(1, 8000), (2, 38000), (3, 61000)])
+        starts = netbench.check_peers([host, a, b], 1, 3, server=True)
+        timeline = []
+        stats = netbench.summarize(host, 1, 3, timeline, starts=starts)
+        self.assertEqual([s.step_lag_ms for s in timeline], [46, 64])
+        self.assertEqual(stats["step_lag_p50_ms"], 46)
+        self.assertEqual(stats["step_lag_p95_ms"], 64)
+        self.assertEqual(stats["step_lag_max_ms"], 64)
+        self.assertEqual(netbench.summarize(a, 1, 3, starts=starts)["step_lag_max_ms"], 3)
+        self.assertEqual(netbench.summarize(b, 1, 3, starts=starts)["step_lag_max_ms"], 4)
+        self.assertIsNone(netbench.summarize(host, 1, 3)["step_lag_max_ms"])
+        self.assertTrue(netbench.failures({"Host": stats}, {"step_lag_max_ms": 63}, server=True))
 
     def test_remote_input_uses_the_last_other_player_and_source_frame(self):
         source = netbench.read_trace("""NET,tick,0,500,11,11,3,1,1,3,7,9,10,0

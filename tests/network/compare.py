@@ -45,11 +45,11 @@ def compare(before, after, out):
     for folder, run, label in zip((before, after), runs, ("Before", "After")):
         traces = [netbench.read_trace((folder / (role + ".log")).read_text(errors="replace"))
                   for role in roles]
-        netbench.check_peers(traces, first, last, run.get("server", False))
+        starts = netbench.check_peers(traces, first, last, run.get("server", False))
         for role, trace in zip(roles, traces):
             name = f"{label} {role}"
             timelines[name] = []
-            result["peers"][name] = netbench.summarize(trace, first, last, timelines[name], traces)
+            result["peers"][name] = netbench.summarize(trace, first, last, timelines[name], traces, starts)
             if run.get("uplink"):
                 result["uploads"][name] = run["uploads"][role]
         result["comparison"].append(dict(label=label, rate=run["rate"], smoothing=run.get("smoothing"),

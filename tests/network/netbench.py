@@ -379,7 +379,17 @@ def check_peers(traces, first, last, server=False):
         if players != 2 or (server and role == "Host") or trace.settings[:2] != (1, 0):
             if any(first <= frame < last for frame, _, _ in trace.input_samples):
                 raise ValueError(f"{role} used the two-player input deadline outside its intended mode")
-    peers = [{t.frame: t for t in trace.ticks} for trace in traces]
+    # All local processes use the same monotonic clock. For each frame
+    # keep the earliest successful advance in the match. A peer can
+    # report the same frame repeatedly while waiting for the next one.
+    peers, starts = [], {}
+    for trace in traces:
+        peer = {}
+        for t in trace.ticks:
+            if first <= t.frame <= last:
+                peer[t.frame] = t
+                starts[t.frame] = min(t.start, starts.get(t.frame, t.start))
+        peers.append(peer)
     has_states = any(trace.states for trace in traces)
     for frame in range(first, last + 1):
         for i, peer in enumerate(peers):
@@ -404,6 +414,7 @@ def check_peers(traces, first, last, server=False):
     for i, trace in enumerate(traces[1:], 1):
         if commands(trace) != expected:
             raise ValueError(f"{ROLES[i]} executed controls diverged")
+    return starts
 
 
 def percentile(samples, q):
@@ -432,6 +443,7 @@ class Sample:
     motion_gap_ms: Optional[float] = None
     input_move_ms: Optional[float] = None
     input_remote_ms: Optional[float] = None
+    step_lag_ms: Optional[float] = None
 
 
 def first_move(times, cursor, sent, direction, next_input):
@@ -456,7 +468,7 @@ def first_move(times, cursor, sent, direction, next_input):
     return None
 
 
-def summarize(trace, first, last, timeline=None, peers=()):
+def summarize(trace, first, last, timeline=None, peers=(), starts=None):
     frames, waits = [], collections.Counter()
     for t in trace.ticks:
         if not first <= t.frame <= last:
@@ -472,6 +484,9 @@ def summarize(trace, first, last, timeline=None, peers=()):
     # Repeated attempts to advance do not count as simulation frames.
     samples = {a.frame: Sample(a.frame, (b.start - a.start) / 1000, (b.end - b.start) / 1000,
                                a.lead, waits[a.frame]) for a, b in zip(frames, frames[1:])}
+    if starts is not None:
+        for a, b in zip(frames, frames[1:]):
+            samples[a.frame].step_lag_ms = (b.start - starts[b.frame]) / 1000
     draws = [f for f in frames if f.drawn]
     for a, b in zip(draws, draws[1:]):
         samples[b.frame - 1].draw_gap_ms = (b.end - a.end) / 1000
@@ -559,6 +574,7 @@ def summarize(trace, first, last, timeline=None, peers=()):
     if timeline is not None:
         timeline.extend(samples.values())
     intervals = [s.gap_ms for s in samples.values()]
+    lag = [s.step_lag_ms for s in samples.values() if s.step_lag_ms is not None]
     late = [s.resume_ms for s in samples.values() if s.resume_ms is not None]
     delays = [s.input_ms for s in samples.values() if s.input_ms is not None]
     remote_delays = [s.input_remote_ms for s in samples.values() if s.input_remote_ms is not None]
@@ -571,6 +587,8 @@ def summarize(trace, first, last, timeline=None, peers=()):
         fps=round(len(intervals) * 1000 / sum(intervals), 2),
         p50_ms=percentile(intervals, .50), p95_ms=percentile(intervals, .95),
         p99_ms=percentile(intervals, .99), max_ms=round(max(intervals), 2),
+        step_lag_p50_ms=percentile(lag, .50), step_lag_p95_ms=percentile(lag, .95),
+        step_lag_max_ms=round(max(lag), 2) if lag else None,
         hitches=sum(d > threshold for d in intervals), waits=len(waits),
         hitches_with_wait=sum(s.gap_ms > threshold and s.waits > 0 for s in samples.values()),
         hitch_excess_ms=round(sum(d - step_ms for d in intervals if d > threshold), 2),
@@ -860,7 +878,7 @@ def run(args, out):
             raise ValueError(f"{role} did not send SDL key events")
         traces[role] = read_trace(log)
     first, last = args.warmup, args.frames + args.warmup
-    check_peers(list(traces.values()), first, last, args.server)
+    starts = check_peers(list(traces.values()), first, last, args.server)
     for role in playing:
         check_inputs(traces[role], first, last)
     if args.profile in ("recovery", "stale") and not traces["Client"].requested_fragments:
@@ -881,7 +899,7 @@ def run(args, out):
         except ValueError as exc:
             raise ValueError(f"{roles[a]}-{roles[b]}: {exc}") from exc
     timelines = {role: [] for role in roles}
-    stats = {role: summarize(t, first, last, timelines[role], traces.values()) for role, t in traces.items()}
+    stats = {role: summarize(t, first, last, timelines[role], traces.values(), starts) for role, t in traces.items()}
     check_transport(stats, args.tcp_fallback)
     if not all(stats[r]["inputs"] for r in playing) or len({traces[r].inputs[0][2] for r in playing}) != args.players:
         raise ValueError("expected local movement inputs from every player")
@@ -966,6 +984,7 @@ def main():
     parser.add_argument("--max-motion-gap-ms", type=float, help="longest gap between draws with visible movement")
     parser.add_argument("--max-input-move-ms", type=float, help="P95 from a left or right press to the first pixel of movement")
     parser.add_argument("--max-gap-ms", type=float)
+    parser.add_argument("--max-step-lag-ms", type=float, help="maximum delay behind the first peer to advance each step")
     parser.add_argument("--max-hitches", type=int)
     parser.add_argument("--max-queue-drops", type=int, help="maximum packets dropped by each sender's upload queue")
     parser.add_argument("--min-present-fps", type=float)
@@ -1030,7 +1049,7 @@ def main():
     summary = json.dumps(result, indent=2)
     print(summary)
     (out / "summary.json").write_text(summary + "\n")
-    errors = failures(result["peers"], dict(p99_ms=args.max_p99_ms,
+    errors = failures(result["peers"], dict(p99_ms=args.max_p99_ms, step_lag_max_ms=args.max_step_lag_ms,
                       input_p95_ms=args.max_input_ms, max_ms=args.max_gap_ms,
                       input_remote_p95_ms=args.max_input_remote_ms,
                       input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
