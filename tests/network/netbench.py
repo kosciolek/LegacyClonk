@@ -308,6 +308,7 @@ class Trace:
     settings: tuple = ()
     deadlines: list = dataclasses.field(default_factory=list)
     presents: list = dataclasses.field(default_factory=list)
+    cursor: dict = dataclasses.field(default_factory=dict)
     states: dict = dataclasses.field(default_factory=dict)
     requested_fragments: int = 0
     input_samples: list = dataclasses.field(default_factory=list)
@@ -318,7 +319,7 @@ class Trace:
 def read_trace(text):
     trace = Trace([], [], [])
     lengths = dict(tick=len(Tick._fields), input=4, key=4, exec=4, settings=3, deadline=4, present=4,
-                   state=6, repair=1, sample=3, tcp=1, relay=2)
+                   state=6, repair=1, sample=3, tcp=1, relay=2, cursor=3)
     for line in text.splitlines():
         if "FATAL ERROR" in line or "Synchronization loss" in line:
             raise ValueError(line)
@@ -341,6 +342,8 @@ def read_trace(text):
         elif event == "present":
             # Older traces have draw timestamps but no object displacement.
             trace.presents.append(values if len(values) == 5 else (*values, None))
+        elif event == "cursor":
+            trace.cursor[values[0]] = values[1:]
         elif event == "state":
             trace.states[values[0]] = values[1:]
         elif event == "repair":
@@ -423,6 +426,29 @@ class Sample:
     sample_ms: Optional[float] = None
     assisted: Optional[int] = None
     motion_gap_ms: Optional[float] = None
+    input_move_ms: Optional[float] = None
+
+
+def first_move(times, cursor, sent, direction, next_input):
+    # Match the first horizontal pixel from rest. Keep the same visible
+    # character throughout and never attribute motion across two keys.
+    i = bisect.bisect_left(times, sent)
+    if i < 2:
+        return None
+    before = cursor.get(times[i - 1])
+    if not before or before != cursor.get(times[i - 2]):
+        return None
+    for j in range(i, len(times)):
+        if next_input is not None and times[j] >= next_input:
+            break
+        current = cursor.get(times[j])
+        if not current or current[0] != before[0]:
+            break
+        if current[1] != before[1]:
+            if (current[1] - before[1]) * direction > 0:
+                return (times[j] - sent) / 1000
+            break
+    return None
 
 
 def summarize(trace, first, last, timeline=None):
@@ -493,6 +519,7 @@ def summarize(trace, first, last, timeline=None):
         return (times[i] - sent) / 1000 if i < len(times) else None
 
     pending = collections.deque(trace.inputs)
+    presses = 0
     local_player = pending[0][2] if pending else None
     for start, frame, player, command in trace.executed:
         if player == local_player:
@@ -506,6 +533,10 @@ def summarize(trace, first, last, timeline=None):
                 row.input_ms = (start - sent) / 1000
                 row.input_draw_ms = draw_after(draw_times, start, sent)
                 row.input_full_draw_ms = draw_after(full_draw_times, start, sent)
+                if trace.cursor and command in (1, 2):  # COM_Left, COM_Right
+                    presses += 1
+                    row.input_move_ms = first_move(draw_times, trace.cursor, sent, -1 if command == 1 else 1,
+                                                  pending[0][0] if pending else None)
     if pending and pending[0][1] < last:
         raise ValueError(f"local input from frame {pending[0][1]} never executed")
     if timeline is not None:
@@ -515,6 +546,7 @@ def summarize(trace, first, last, timeline=None):
     delays = [s.input_ms for s in samples.values() if s.input_ms is not None]
     draw_delays = [s.input_draw_ms for s in samples.values() if s.input_draw_ms is not None]
     full_delays = [s.input_full_draw_ms for s in samples.values() if s.input_full_draw_ms is not None]
+    move_delays = [s.input_move_ms for s in samples.values() if s.input_move_ms is not None]
     step_ms = trace.settings[2] if trace.settings else 28
     threshold = 1.5 * step_ms
     return dict(
@@ -533,6 +565,8 @@ def summarize(trace, first, last, timeline=None):
         late_controls=len(late), resume_p95_ms=percentile(late, .95),
         input_p50_ms=percentile(delays, .50), input_p95_ms=percentile(delays, .95),
         input_draw_p95_ms=percentile(draw_delays, .95), input_full_draw_p95_ms=percentile(full_delays, .95),
+        input_move_p95_ms=percentile(move_delays, .95), input_moves=len(move_delays) if trace.cursor else None,
+        input_presses=presses if trace.cursor else None,
         lead_frames=dict(collections.Counter(s.lead for s in samples.values())),
         drawn_p99_ms=percentile([s.draw_gap_ms for s in samples.values() if s.draw_gap_ms is not None], .99),
         present_fps=round(1000 * len(present_gaps) / sum(present_gaps), 2) if present_gaps else None,
@@ -895,6 +929,7 @@ def main():
     parser.add_argument("--max-input-draw-ms", type=float, help="P95 from local input to first completed draw")
     parser.add_argument("--max-p99-present-ms", type=float, help="P99 interval between completed draws")
     parser.add_argument("--max-motion-gap-ms", type=float, help="longest gap between draws with visible movement")
+    parser.add_argument("--max-input-move-ms", type=float, help="P95 from a left or right press to the first pixel of movement")
     parser.add_argument("--max-gap-ms", type=float)
     parser.add_argument("--max-hitches", type=int)
     parser.add_argument("--max-queue-drops", type=int, help="maximum packets dropped by each sender's upload queue")
@@ -942,7 +977,7 @@ def main():
         parser.error("temporary blocks need positive seconds and decentralized controls")
     if (args.keyboard or args.no_smoothing or args.smooth_host or args.min_present_fps is not None
             or args.min_motion_fps is not None or args.max_motion_gap_ms is not None
-            or args.max_input_draw_ms is not None or args.max_p99_present_ms is not None):
+            or args.max_input_move_ms is not None or args.max_input_draw_ms is not None or args.max_p99_present_ms is not None):
         args.render = True
     if args.frames < 40 or args.warmup < 10:
         parser.error("need at least 40 frames and 10 warmup frames")
@@ -964,6 +999,7 @@ def main():
                       input_p95_ms=args.max_input_ms, max_ms=args.max_gap_ms,
                       input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
                       motion_gap_max_ms=args.max_motion_gap_ms,
+                      input_move_p95_ms=args.max_input_move_ms,
                       hitches=args.max_hitches), server=args.server)
     for failure in failures(result["uploads"], {"dropped": args.max_queue_drops}):
         errors.append("upload queue " + failure)

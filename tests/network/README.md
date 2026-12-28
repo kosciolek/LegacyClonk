@@ -117,6 +117,27 @@ The next comparison isolates that extra input time at rate 1. Both players and t
 
 These are individual local runs. Allowing time for later input can lead to more short waits, even with no gap over 42 ms. In the 70 ms direct case the worse player had three waits after the change and none before.
 
+### Time to the first pixel of a walk
+
+The first draw after an input can show the same character position as before. Walking starts with a fraction of a pixel of horizontal movement per step. In 13 windowed Track matches the test matched all 1,200 left and right presses. The median time between the first draw after the command and the first visible change in horizontal position was 26 ms.
+
+These are separate, longer runs of the original engine with only benchmark instrumentation and the updated build. Both use the same keyboard sweep and position tracking. Each pair used Track, seed 23, 60 warmup steps and 880 measured steps, giving 40 presses per player. Each column gives the worse playing client for that metric. The host used the desktop executable in console mode when it had no player. The original host ran at control rate 2 and the updated host at rate 1. RTT is 70 ms with ±7 ms jitter each way unless specified.
+
+| Match | P95 key to first pixel | Longest pause in motion | Hitches |
+| --- | ---: | ---: | ---: |
+| Two guests, direct | 186 → 113 ms | 114 → 31 ms | 229 → 0 |
+| Two guests, forwarded | 214 → 152 ms | 172 → 34 ms | 97 → 0 |
+| Two guests, direct at 50 ms RTT and ±6 ms jitter | 192 → 97 ms | 91 → 32 ms | 267 → 0 |
+| Two players including the host | 190 → 111 ms | 116 → 33 ms | 174 → 0 |
+| Four players including the host | 178 → 114 ms | 91 → 33 ms | 212 → 0 |
+
+With the standalone server and the updated guests the worse P95 was 114 ms direct and 153 ms forwarded, with no hitches. All ten comparison games and both standalone tests matched every press. To repeat the direct standalone case, add `--host-launcher` with the server path to this command.
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --profile wan \
+  --sweep-keys --frames 880 --warmup 60 --seed 23 --max-input-move-ms 150
+```
+
 ### Standalone server
 
 The same tests also ran with a macOS `USE_CONSOLE` executable serving two windowed clients. The server and both clients ran the same revision of the networking code. These results include the changes to backup traffic for busy hosts below. The server had no hitches in the four clean runs and never deferred a control for input.
@@ -580,8 +601,7 @@ For code changes, first run CTest or both fast suites. Follow with WAN, jitter a
 
 * **report.html** is a standalone interactive timeline. It opens at the longest interval. Move the pointer or use the slider and Next hitch to inspect the same simulation frame on every machine.
 * For long matches the plots show the minimum and maximum of each group of frames that fits in about one pixel. This keeps individual spikes visible and limits drawing work. Focus the slider and use the arrow keys to inspect adjacent frames at full resolution. The CSV always contains all the samples.
-Use **Longest step** to find the biggest simulation pause or **Longest motion gap** to find the longest pause between draws with movement. The two can differ by a frame or more. **Zoom to 180 steps** expands the region around the current frame. The slider still covers the entire match. Jumping beyond the current region moves all plots together. Select **Show all steps** to restore the full timeline.
-
+* Use **Longest step** to find the biggest simulation pause or **Longest motion gap** to find the longest pause between draws with movement. The two can differ by a frame or more. **Zoom to 180 steps** expands the region around the current frame. The slider still covers the entire match. Jumping beyond the current region moves all plots together. Select **Show all steps** to restore the full timeline.
 * **summary.json** contains peer percentiles, input counts, lead distribution, waits, traffic, drops and retransmissions. The peer field `requested_fragments` sums requests reported by the game's completed statistics intervals, including retries. The relay counts actual drops independently. **timeline.csv** holds per-step samples. **Host.log**, **Client.log** and any additional client logs contain the engine output and raw trace.
 * Each step spans two successive advances of the simulation. A hitch is a gap above 1.5 times the configured step, normally 42 ms. For example, a 50 ms interval counts as one hitch. A 28 ms interval with a brief wait still meets the target. Averages alone can conceal a one-second freeze, so inspect the maximum as well as P99.
 * `waits` counts steps with at least one blocked attempt to advance. `hitches_with_wait` counts only the hitches that included a wait. The same breakdown appears in `/chart timing`. A wait can account for only a small part of a long gap. Check control readiness, work time and the other peers at that step before changing the network settings.
@@ -591,6 +611,7 @@ Use **Longest step** to find the biggest simulation pause or **Longest motion ga
 * Headless runs measure the time from queuing a player command to its actual execution. `--render` opens game windows. `--keyboard` schedules press and release events for each game's own SDL queue 12 ms after a step begins. `--sweep-keys` varies the requested delay from 1 to 27 ms over 27 inputs at the standard game speed. Both modes time from the actual SDL event, including any subsequent event handling. Hardware input, display scanout and real Internet routing are outside this test.
 * `deferred_sends` counts packets left open for newer input and `deferred_inputs` counts how many picked up a player command. The timeline's `sample_ms` shows when the main thread actually sent those packets relative to tick start. OS and drawing delays can push this past the intended deadline. The driver fails if the non-playing server, a group with more than two players, a central or asynchronous game or a higher control rate run uses the two-player input window.
 * In windowed runs `input_draw_p95_ms` measures from each local event to the first completed draw after execution. `input_full_draw_p95_ms` waits for a draw without interpolation. An action can be blocked by terrain or game logic, so a completed draw does not guarantee a visible change.
+* `input_move_p95_ms` measures [time to the first pixel of a walk](#time-to-the-first-pixel-of-a-walk). It tracks the selected Clonk's drawn world X, including interpolation. The last two draws before the press must show the same object at the same X. It must remain visible and first move in the requested direction before the next key. The CSV and plot put `input_move_ms` at the press. Check `input_moves` against `input_presses` for coverage. A blocked or already moving Clonk can lower the count. Outside Track, other forces can also move the Clonk. `--max-input-move-ms` fails if a playing client has no matches or exceeds the given P95. Older binaries lack the position trace.
 * `motion_gap_p99_ms` and `motion_gap_max_ms` track the time between completed draws that moved an object. The CSV's `motion_gap_ms` gives the longest such interval ending at the next draw from this step. In a Track test with a four-second outage, the renderer completed a draw at least every 35 ms but the objects stood still for 4,414 ms. The same test with temporary host replay had a 263 ms maximum motion gap. Use `--max-motion-gap-ms` for continuous motion only. A stationary scene can have long gaps or no measurement. The windowed regression suite uses the same limit for motion gaps as simulation gaps.
 * `motion_fps` counts draws per second in which at least one visible object's drawing position changed. `motion_p95_px` is the P95 of the largest change along either axis between consecutive draws. Both measurements use world coordinates after interpolation, excluding camera movement, newly visible objects, static backgrounds, parallax layers and contained objects. These measurements sample the engine's drawing coordinates. For a meaningful `--min-motion-fps` threshold, use a scenario with continuous motion such as Track.
 * The driver checks every sampled frame for active players, matching control ticks, RNG counts, object counts, aggregate crew position and an ordered checksum of object positions, velocities, actions and energy. It also checks particle counts, terrain movement and spatial index counters. It compares executed command sequences and requires each measured local input to execute once, in order. Even if every peer agrees, an unexpected local player command invalidates the run. Leave keyboard input to the driver. These checks cover selected simulation state. They cannot detect every possible divergence in terrain or script memory.

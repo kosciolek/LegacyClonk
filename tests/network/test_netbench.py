@@ -61,8 +61,9 @@ class SuiteTests(unittest.TestCase):
 
     def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
         client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
-                      input_p95_ms=83, input_draw_p95_ms=86, motion_gap_max_ms=45)
-        server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None, motion_gap_max_ms=None)
+                      input_p95_ms=83, input_draw_p95_ms=86, input_move_p95_ms=113, motion_gap_max_ms=45)
+        server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None,
+                      input_move_p95_ms=None, motion_gap_max_ms=None)
         peers = {"Host": server, "Client": client, "Client2": client}
         self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32))
         self.assertEqual(netbench.failures(peers, {"p99_ms": 31, "input_p95_ms": 90}, server=True),
@@ -116,11 +117,11 @@ class SuiteTests(unittest.TestCase):
 
     def test_suite_reports_worst_peer_per_metric(self):
         host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
-                    input_p95_ms=83, input_draw_p95_ms=None, motion_gap_max_ms=None)
+                    input_p95_ms=83, input_draw_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None)
         client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, hitch_excess_ms=0, input_p95_ms=55)
         result = suite.worst({"Host": host, "Client": client})
         self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1, hitch_excess_ms=15,
-                                      input_p95_ms=83, input_draw_p95_ms=None, motion_gap_max_ms=None))
+                                      input_p95_ms=83, input_draw_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None))
 
 
 class LauncherTests(unittest.TestCase):
@@ -655,6 +656,47 @@ NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
         with self.assertRaisesRegex(ValueError, "input"):
             netbench.check_inputs(data, 60, 90)
         netbench.check_inputs(data, 60, 77)
+
+    def test_local_step_tracks_only_the_selected_clonk_after_a_press(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,present,500,1,1,3,3
+NET,cursor,500,17,100
+NET,present,14500,1,2,0,3
+NET,cursor,14500,17,100
+NET,key,18500,1,1,2
+NET,exec,27000,1,1,2
+NET,tick,28000,28500,2,2,2,1,1,2,7,9,10,1
+NET,present,28500,2,1,3,3
+NET,cursor,28500,17,100
+NET,present,42500,2,2,0,3
+NET,cursor,42500,17,100
+NET,tick,56000,56500,3,3,2,1,1,2,7,9,10,1
+NET,present,56500,3,1,3,3
+NET,cursor,56500,17,101
+NET,key,60500,3,1,18
+NET,exec,83000,3,1,18
+NET,tick,84000,84500,4,4,2,1,1,2,7,9,10,1
+""")
+        timeline = []
+        stats = netbench.summarize(data, 1, 4, timeline)
+        self.assertEqual(stats["input_move_p95_ms"], 38)
+        self.assertEqual((stats["input_moves"], stats["input_presses"]), (1, 1))
+        self.assertEqual(timeline[0].input_draw_ms, 10)
+        self.assertEqual([s.input_move_ms for s in timeline], [38, None, None])
+        # A late response remains measurable after the last sampled tick.
+        self.assertEqual(netbench.summarize(data, 1, 2)["input_move_p95_ms"], 38)
+        # Opposite direction, cursor change, already moving and occlusion
+        # do not count as a response to a press from rest.
+        for ts, val in [(42500, (17, 99)), (42500, (18, 100)), (500, (17, 99)), (28500, None)]:
+            with patch.dict(data.cursor, {ts: val}):
+                self.assertEqual(netbench.summarize(data, 1, 4)["input_moves"], 0)
+        data.inputs[1] = (48500, 3, 1, 18)
+        self.assertIsNone(netbench.summarize(data, 1, 4)["input_move_p95_ms"])
+        data.inputs, data.executed = [(18500, 1, 1, 1)], [(27000, 1, 1, 1)]
+        data.cursor[56500] = (17, 99)
+        self.assertEqual(netbench.summarize(data, 1, 4)["input_move_p95_ms"], 38)
+        data.cursor.clear()
+        self.assertIsNone(netbench.summarize(data, 1, 4)["input_moves"])
 
     def test_motion_gap_includes_identical_draws_while_waiting(self):
         data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1

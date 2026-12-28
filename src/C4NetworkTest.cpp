@@ -30,6 +30,12 @@ namespace C4NetworkTest
 		int lastInputFrame{-1};
 		long long tickStart{0};
 		int interpolated{0}, drawNumber{0}, maxMotion{0};
+		struct Position { int draw{-2}, x{}, y{}; };
+		auto &DrawPositions()
+		{
+			static std::unordered_map<int, Position> positions;
+			return positions;
+		}
 		constexpr int commands[]{COM_Right, COM_Right_R, COM_Left, COM_Left_R};
 
 		long long Now()
@@ -157,9 +163,7 @@ namespace C4NetworkTest
 	{
 		// Compare world-space drawing origins only for objects visible in
 		// both draws. Scrolling and new objects should not count as motion.
-		struct Position { int draw{-2}, x{}, y{}; };
-		static std::unordered_map<int, Position> positions;
-		auto &last = positions[number];
+		auto &last = DrawPositions()[number];
 		if (last.draw == drawNumber) return;
 		if (last.draw == drawNumber - 1)
 			maxMotion = std::max({maxMotion, std::abs(x - last.x), std::abs(y - last.y)});
@@ -169,7 +173,17 @@ namespace C4NetworkTest
 
 	void OnPresent(int phase)
 	{
-		std::printf("NET,present,%lld,%d,%d,%d,%d\n", Now(), Game.FrameCounter, phase, interpolated, maxMotion);
+		const auto time = Now();
+		std::printf("NET,present,%lld,%d,%d,%d,%d\n", time, Game.FrameCounter, phase, interpolated, maxMotion);
+		// Record exactly what was drawn, including any intermediate
+		// position. Unrelated motion can continue while input is delayed.
+		if (const auto player = Game.Players.GetLocalByIndex(0); player && player->Cursor)
+		{
+			const auto &positions = DrawPositions();
+			const auto it = positions.find(player->Cursor->Number);
+			if (it != positions.end() && it->second.draw == drawNumber)
+				std::printf("NET,cursor,%lld,%d,%d\n", time, it->first, it->second.x);
+		}
 		interpolated = maxMotion = 0;
 		++drawNumber;
 	}
