@@ -309,9 +309,19 @@ python3 -B tests/network/suite.py --sweep-keys --out /tmp/lc-before
 python3 -B tests/network/suite.py --sweep-keys --before /tmp/lc-before --out /tmp/lc-after
 ```
 
-The [suite](suite.py) runs eight Track games sequentially. Four use two players with 50 ms RTT, 70 ms RTT, higher jitter and 2% loss. Two more add a non-playing server, with direct player traffic or forwarding. The group cases cover direct three-player connections and a four-player game forwarded through the host. Each case measures 530 steps after 60 warmup steps. Use the same `--seed` (default 23) and key mode for comparisons.
+By default the [suite](suite.py) runs eight Track games sequentially. Four use two players with 50 ms RTT, 70 ms RTT, higher jitter and 2% loss. Two more add a non-playing server, with direct player traffic or forwarding. The group cases cover direct three-player connections and a four-player game forwarded through the host. Each case measures 530 steps after 60 warmup steps. Use the same `--seed` (default 23) and key mode for comparisons.
 
 The console and top-level `summary.json` show the worst peer for each metric. Start with a failing case's `report.html` or open `comparison/report.html` inside the case to align the two runs by game frame. Each case has an input latency budget. The P99 step budget is 38 ms with at most two hitches per peer, or 45 ms and ten hitches under loss. Even a single gap over 200 ms fails a run, with a higher limit of 500 ms in the loss case. The windowed suite also requires at least 55 draws with movement per second on every playing machine. The command exits unsuccessfully if any case fails, even when it still produced a report. A comparison is for inspection and does not change the budgets.
+
+Use `--case` to rerun a single failure or to check a particular setup. You can compare against any earlier suite containing the selected cases. Repeating a case name runs it once.
+
+```sh
+python3 -B tests/network/suite.py --case server --case server-relay --sweep-keys
+python3 -B tests/network/suite.py --case server-outage --case group-outage \
+  --case server-exit --case group-exit
+```
+
+The second command runs four optional recovery tests. The two outages interrupt an established guest link for four seconds with a separate server or four players including the host. Allow up to 750 ms for the longest gap, 50 ms at P99 and eight hitches per peer. The exits lose a final input between two guests or the first goodbye from one of three guests. The suite reports the longest step during departure separately and fails above one second.
 
 ### Run two clients and a separate server
 

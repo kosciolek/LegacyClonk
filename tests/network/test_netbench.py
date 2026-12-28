@@ -13,6 +13,30 @@ import suite
 
 
 class SuiteTests(unittest.TestCase):
+    def test_selected_cases_can_reuse_a_partial_baseline(self):
+        names = suite.select_cases(["wan", "server-outage", "wan"])
+        self.assertEqual(names, ["wan", "server-outage"])
+        self.assertEqual(len(suite.select_cases(None)), 8)
+        self.assertNotIn("server-outage", suite.select_cases(None))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in names:
+                (root / name).mkdir()
+                (root / name / "summary.json").write_text(json.dumps({"seed": 19, "sweep_keys": False}))
+            suite.check_baseline(root, 19, False, names)
+            with self.assertRaisesRegex(ValueError, "complete"):
+                suite.check_baseline(root, 19, False, ["server-outage", "relay"])
+
+    def test_recovery_cases_exercise_departures_and_live_links(self):
+        for name, profile in [("server-outage", "peer-outage"), ("group-outage", "peer-outage"),
+                              ("server-exit", "leave-input"), ("group-exit", "leave")]:
+            args = suite.arguments(name, 19, False)
+            self.assertEqual(args[args.index("--profile") + 1], profile)
+            if name.startswith("server"):
+                self.assertIn("--server", args)
+            if profile == "peer-outage":
+                self.assertEqual(args[args.index("--max-gap-ms") + 1], "750")
+
     def test_console_launcher_only_overrides_nonplaying_hosts(self):
         executable = Path("server build") / "run.sh"
         for case in suite.CASES:
