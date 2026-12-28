@@ -20,6 +20,7 @@ public:
 	{
 		unsigned steps{}, waits{}, hitches{}, hitchesWithWait{};
 		std::uint32_t p99Ms{}, maxMs{};
+		std::uint64_t hitchExcessMs{};
 		double stepsPerSecond{}, drawsPerSecond{};
 	};
 
@@ -58,6 +59,7 @@ public:
 			{
 				++result.hitches;
 				result.hitchesWithWait += step.waited;
+				result.hitchExcessMs += step.gap - frameMs;
 			}
 		}
 		if (total)

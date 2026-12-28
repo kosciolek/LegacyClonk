@@ -556,12 +556,15 @@ int main()
 	const auto window = live.Measure(28);
 	assert(window.steps == 180 && window.maxMs == 91 && window.p99Ms == 28);
 	assert(window.waits == 1 && window.hitches == 1 && window.hitchesWithWait == 1);
+	assert(window.hitchExcessMs == 91 - 28);
 	assert(window.stepsPerSecond > 35 && window.stepsPerSecond < 35.5);
 	assert(window.drawsPerSecond == 2 * window.stepsPerSecond);
 	live.Advance(now += 28);
 	assert(live.Measure(28).maxMs == 28 && live.Measure(28).hitches == 0);
 	assert(live.Measure(28).waits == 0 && live.Measure(16).hitches == 180);
 	assert(live.Measure(16).hitchesWithWait == 0);
+	assert(live.Measure(28).hitchExcessMs == 0);
+	assert(live.Measure(16).hitchExcessMs == 180 * (28 - 16));
 	// Exactly 1.5 steps is still within budget. A longer step can have
 	// no control wait at all, even if a different step was blocked.
 	live.Wait();
@@ -569,4 +572,5 @@ int main()
 	live.Advance(now += 43);
 	const auto mixed = live.Measure(28);
 	assert(mixed.waits == 1 && mixed.hitches == 1 && mixed.hitchesWithWait == 0);
+	assert(mixed.hitchExcessMs == 43 - 28);
 }

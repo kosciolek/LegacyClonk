@@ -477,13 +477,15 @@ def summarize(trace, first, last, timeline=None):
     delays = [s.input_ms for s in samples.values() if s.input_ms is not None]
     draw_delays = [s.input_draw_ms for s in samples.values() if s.input_draw_ms is not None]
     full_delays = [s.input_full_draw_ms for s in samples.values() if s.input_full_draw_ms is not None]
-    threshold = 1.5 * (trace.settings[2] if trace.settings else 28)
+    step_ms = trace.settings[2] if trace.settings else 28
+    threshold = 1.5 * step_ms
     return dict(
         fps=round(len(intervals) * 1000 / sum(intervals), 2),
         p50_ms=percentile(intervals, .50), p95_ms=percentile(intervals, .95),
         p99_ms=percentile(intervals, .99), max_ms=round(max(intervals), 2),
         hitches=sum(d > threshold for d in intervals), waits=len(waits),
         hitches_with_wait=sum(s.gap_ms > threshold and s.waits > 0 for s in samples.values()),
+        hitch_excess_ms=round(sum(d - step_ms for d in intervals if d > threshold), 2),
         wait_retries=sum(waits.values()), inputs=len(delays),
         deferred_sends=sum(s.sample_ms is not None for s in samples.values()),
         deferred_inputs=deferred_inputs,

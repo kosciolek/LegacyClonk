@@ -47,7 +47,8 @@ class SuiteTests(unittest.TestCase):
                 self.assertNotIn("--host-launcher", args)
 
     def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
-        client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, input_p95_ms=83, input_draw_p95_ms=86)
+        client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
+                      input_p95_ms=83, input_draw_p95_ms=86)
         server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None)
         peers = {"Host": server, "Client": client, "Client2": client}
         self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32))
@@ -98,10 +99,11 @@ class SuiteTests(unittest.TestCase):
                 self.assertFalse(netbench.failures({"Host": dict(bad, max_ms=65)}, {"max_ms": limit}))
 
     def test_suite_reports_worst_peer_per_metric(self):
-        host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, input_p95_ms=83, input_draw_p95_ms=None)
-        client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, input_p95_ms=55)
+        host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
+                    input_p95_ms=83, input_draw_p95_ms=None)
+        client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, hitch_excess_ms=0, input_p95_ms=55)
         result = suite.worst({"Host": host, "Client": client})
-        self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1,
+        self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1, hitch_excess_ms=15,
                                       input_p95_ms=83, input_draw_p95_ms=None))
 
 
@@ -755,6 +757,7 @@ NET,tick,102000,103000,4,3,1,0,1,2,7,9,10,1
         self.assertEqual(stats["waits"], 1)
         self.assertEqual(stats["hitches"], 1)
         self.assertEqual(stats["hitches_with_wait"], 1)
+        self.assertEqual(stats["hitch_excess_ms"], 18)
         self.assertEqual(stats["input_p95_ms"], 57)
         self.assertAlmostEqual(stats["fps"], 29.41, places=2)
 
@@ -769,6 +772,22 @@ NET,tick,61000,62000,3,3,1,0,1,2,7,9,10,1
         self.assertEqual(stats["waits"], 1)
         self.assertEqual(stats["hitches"], 1)
         self.assertEqual(stats["hitches_with_wait"], 0)
+        # A 30 ms step at the threshold adds nothing. The 31 ms
+        # hitch cost 11 ms beyond the normal 20 ms step.
+        self.assertEqual(stats["hitch_excess_ms"], 11)
+
+    def test_hitch_time_counts_each_slow_step_once(self):
+        data = netbench.read_trace("""NET,settings,1,0,28
+NET,tick,0,200,1,1,1,0,1,2,7,9,10,1
+NET,tick,42000,43000,2,2,1,0,1,2,7,9,10,1
+NET,tick,70000,71000,2,2,1,0,1,2,7,9,10,1
+NET,tick,85000,86000,3,3,1,0,1,2,7,9,10,1
+NET,tick,375250,375500,4,4,1,0,1,2,7,9,10,1
+""")
+        self.assertEqual(netbench.summarize(data, 1, 2)["hitch_excess_ms"], 0)
+        stats = netbench.summarize(data, 1, 4)
+        self.assertEqual(stats["hitches"], 2)
+        self.assertEqual(stats["hitch_excess_ms"], 15 + 262.25)
 
     def test_no_success_from_disconnected_or_desynced_clients(self):
         trace = "NET,tick,1000,1100,1,1,1,0,1,2,7,9,10,1\n"

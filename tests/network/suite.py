@@ -54,7 +54,7 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
 
 def worst(peers, server=False):
     result = {}
-    for key in ("fps", "p99_ms", "max_ms", "hitches", "input_p95_ms", "input_draw_p95_ms"):
+    for key in ("fps", "p99_ms", "max_ms", "hitches", "hitch_excess_ms", "input_p95_ms", "input_draw_p95_ms"):
         values = [p[key] for role, p in peers.items()
                   if not (server and role == "Host" and key.startswith("input_"))]
         result[key] = None if None in values else (min if key == "fps" else max)(values)
@@ -122,7 +122,8 @@ def main():
                 compare.compare(args.before / name, folder, comparison)
             print(f"{name:12s}  {'PASS' if result['passed'] else 'FAIL'}  "
                   f"P99 step {result['p99_ms']} ms  max {result['max_ms']} ms  "
-                  f"hitches {result['hitches']}  P95 input {result['input_p95_ms']} ms"
+                  f"hitches {result['hitches']} ({result['hitch_excess_ms']} ms extra)  "
+                  f"P95 input {result['input_p95_ms']} ms"
                   + (f"  P95 first draw {result['input_draw_p95_ms']} ms" if args.sweep_keys else "")
                   + (f"  departure {result['departure_gap_ms']} ms" if "departure_gap_ms" in result else ""),
                   flush=True)
