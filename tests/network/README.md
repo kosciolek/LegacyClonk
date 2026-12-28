@@ -689,6 +689,8 @@ The second command runs four optional recovery tests. The two outages interrupt 
 
 Run `python3 -B tests/network/suite.py --case server-upload --case group-upload` to repeat the link interruption with limited upload capacity. Both use a separate host. The suite limits each sender to 128 kbit/s with two guests or 512 kbit/s with four guests and allows 100 ms of queuing. In addition to the pacing checks it requires zero upload drops. Traffic lost on the deliberately broken link is expected.
 
+The optional [distant-upload case](#replaying-completed-turns-without-sending-future-controls-twice) combines the faster player route with the upload limit. Run `python3 -B tests/network/suite.py --case distant-upload`. After 180 warmup steps it checks 720 steps with a four-second interruption. The two guests have 25 ms RTT to one another and 150 ms RTT to their server. The 128 kbit/s queue must absorb both requests for help without dropping any packets.
+
 The limits cover startup as well as play. In a windowed four-guest test at 448 kbit/s the initial server burst filled 99 ms of the 100 ms queue. At 512 kbit/s there is more room for normal startup traffic. These settings still caught unpaced recovery in the earlier build, with 551 queue drops on two guests and 104 on four, summed across all machines in one run each.
 
 ### Run two clients and a separate server

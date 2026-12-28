@@ -75,6 +75,19 @@ class SuiteTests(unittest.TestCase):
                          ["Host dropped 1 exceeds 0", "Client2 dropped 2 exceeds 0"])
         self.assertEqual(netbench.failures(queues, {"dropped": None}), [])
 
+    def test_distant_outage_checks_the_server_upload_after_shortening_guest_queues(self):
+        self.assertNotIn("distant-upload", suite.select_cases(None))
+        for sweep in (True, False):
+            args = suite.arguments("distant-upload", 23, sweep)
+            self.assertIn("--server", args)
+            self.assertIn("--profile peer-outage", " ".join(args))
+            for peer in ("Client", "Client2"):
+                self.assertIn(f"--route Host {peer} 150 15 0", " ".join(args))
+            self.assertIn("--route Client Client2 25 3 0", " ".join(args))
+            self.assertIn("--uplink 128 100", " ".join(args))
+            self.assertGreaterEqual(int(args[args.index("--warmup") + 1]), 150)
+            self.assertEqual(args[args.index("--max-queue-drops") + 1], "0")
+
     def test_console_launcher_only_overrides_nonplaying_hosts(self):
         executable = Path("server build") / "run.sh"
         for case in suite.CASES:
