@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK = "::1"
 ROLES = ("Host", "Client", "Client2", "Client3", "Client4")
 TIMED_FAULTS = ("recovery", "stale", "burst", "step", "peer-outage")
+DEPARTURE_PROFILES = ("leave", "leave-input")
+GUEST_DRAIN_FRAMES = 32
 # One-way delay, uniform +/- jitter (ms), probability of dropping a datagram.
 PROFILES = {
     "lan": (0, 0, 0),
@@ -40,6 +42,7 @@ PROFILES = {
     "reorder": (35, 7, 0),
     "recovery": (35, 7, 0),
     "leave": (35, 7, 0),
+    "leave-input": (35, 7, 0),
     "peer-outage": (35, 7, 0),
     "stale": (35, 7, 0),
     "burst": (35, 7, 0),
@@ -66,6 +69,8 @@ def custom_profile(rtt, jitter, loss_percent):
 
 
 def route_profile(profile, a, b, last_guest=1):
+    if profile == "leave-input":
+        return "leave-input" if (a, b) == (1, last_guest) else "wan"
     if profile == "peer-outage":
         return "peer-outage" if (a, b) == (1, 2) else "wan"
     if profile == "leave":
@@ -75,6 +80,18 @@ def route_profile(profile, a, b, last_guest=1):
     if profile in TIMED_FAULTS and (a, b) != (0, 1):
         return "wan"
     return profile
+
+
+def packed_tick(tick):
+    # StdIntPackAdapt<int32_t> sign extends each seven-bit digit before
+    # flipping the high bit for a continuation. Ticks are nonnegative.
+    result = bytearray()
+    while tick >= 64:
+        digit = tick & 127
+        result.append(digit if digit >= 64 else digit | 128)
+        tick >>= 7
+    result.append(tick)
+    return bytes(result)
 
 
 def requests(data):
@@ -141,6 +158,9 @@ class Link:
         self.profile = profile
         self.uploads = uploads
         self.trigger = trigger
+        if profile == "leave-input":
+            self.exit_tick = packed_tick(trigger)
+            self.impaired_exit = False
         self.delay, self.jitter, self.loss = PROFILES[profile]
         self.rng = random.Random(seed)
         if profile == "control-loss":
@@ -196,6 +216,11 @@ class Link:
                     if self.profile == "burst" and self.controls >= self.trigger and (self.controls - self.trigger) % 32 == 0:
                         self.burst_end = now + .006
             self.seen.add((from_host, nr))
+            # C4GameControlPacket starts with a one-byte guest ID in this
+            # harness, then the tick. Drop every copy on just this route.
+            if (self.profile == "leave-input" and not from_host and start == nr
+                    and data[13] == 0x40 and data.startswith(self.exit_tick, 15)):
+                self.impaired_exit = drop_control = True
             if from_host and nr == self.missing and not self.impaired_request:
                 drop_control = True
         # A packet lost beyond the sender still consumed upload capacity.
@@ -241,6 +266,8 @@ class Link:
             raise ValueError("no burst triggered, try more frames")
         if self.profile == "leave" and not self.burst_end:
             raise ValueError("no guest goodbye observed")
+        if self.profile == "leave-input" and not self.impaired_exit:
+            raise ValueError("no input from the departing guest at the target tick, check --rate")
         if self.profile == "peer-outage" and not self.burst_end:
             raise ValueError("no direct peer interruption, try more frames")
         if self.profile == "step" and self.controls < self.trigger + 100:
@@ -557,8 +584,8 @@ EnableUPnP=false
 """)
     # Run a few extra frames so inputs at the end of the sample can drain.
     # Let the client leave first, otherwise it gets a "host left" dialog.
-    stop = args.frames + args.warmup + (40 if host else 32)
-    if args.profile == "leave" and role != ROLES[args.players + int(args.server) - 1]:
+    stop = args.frames + args.warmup + (40 if host else GUEST_DRAIN_FRAMES)
+    if args.profile in DEPARTURE_PROFILES and role != ROLES[args.players + int(args.server) - 1]:
         stop += 120  # let the remaining players continue after the last guest exits
     env = dict(os.environ, LC_NET_TEST=f"{relay_port},{stop}",
                SDL_AUDIODRIVER="dummy", NO_PROXY="*", no_proxy="*")
@@ -593,7 +620,7 @@ def play(args, out, roles, links):
     last_delivery = collections.defaultdict(float)
     last_ack = collections.defaultdict(int)
     timeout = time.monotonic() + 30 + .10 * (args.frames + args.warmup)
-    if args.profile == "leave":
+    if args.profile in DEPARTURE_PROFILES:
         timeout += 15  # retain a report even if the departing guest triggers a ping timeout
     with contextlib.ExitStack() as stack:
         def sockets():
@@ -687,6 +714,8 @@ def run(args, out):
     roles = ROLES[:args.players + int(args.server)]
     playing = roles[1:] if args.server else roles
     trigger = fault_control(args.warmup, args.rate or 1)
+    if args.profile == "leave-input":
+        trigger = (args.frames + args.warmup + GUEST_DRAIN_FRAMES) // (args.rate or 1)
     uploads = [UploadQueue(*args.uplink) for _ in roles] if args.uplink else []
     links = {(a, b): Link(route_profile(args.profile, a, b, len(roles) - 1), args.seed + i, trigger,
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0),
@@ -745,12 +774,12 @@ def run(args, out):
                   sweep_keys=args.sweep_keys, server=args.server,
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
                   repeated_data=sum(link.repeated for link in links.values()), packet_types=dict(types),
-                  fault_control=trigger if args.profile in TIMED_FAULTS else None,
+                  fault_control=trigger if args.profile in TIMED_FAULTS or args.profile == "leave-input" else None,
                   smoothing="off" if args.no_smoothing else "host" if args.smooth_host else "default",
                   dropped=sum(link.dropped for link in links.values()), stale_requests=stale_requests,
                   via_host=args.via_host, direct_after=args.direct_after, tcp_fallback=args.tcp_fallback,
                   blocked=blocked, routes=routes, peers=stats)
-    if args.profile == "leave":
+    if args.profile in DEPARTURE_PROFILES:
         # Preserve the normal same-length timelines. Measure the transition
         # separately and require another 60 synchronized steps afterwards.
         remaining = list(traces.values())[:-1]
@@ -828,9 +857,9 @@ def main():
         args.profile = "wan"
     if args.sweep_keys:
         args.keyboard = True
-    if args.profile == "peer-outage" and (args.players + args.server < 3 or args.via_host or
-                                           args.direct_after or args.tcp_fallback or args.mode != 0):
-        parser.error("peer-outage needs two directly connected guests in decentralized mode")
+    if args.profile in ("peer-outage", "leave-input") and (
+            args.players + args.server < 3 or args.via_host or args.direct_after or args.tcp_fallback or args.mode != 0):
+        parser.error(f"{args.profile} needs two directly connected guests in decentralized mode")
     if (args.via_host or args.direct_after) and not args.server and args.players < 3:
         parser.error("host forwarding requires at least two clients (use --server or --players 3 or 4)")
     if args.server and args.smooth_host:

@@ -109,6 +109,13 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "107,592")
             self.assertEqual(client.kwargs["env"]["LC_NET_TEST"], "105,712")
             self.assertEqual(host.kwargs["env"]["LC_NET_TEST"], "103,720")
+            out = root / "final"
+            out.mkdir()
+            args.profile = "leave-input"
+            netbench.launch("Client", out, 104, 102, 105, args)
+            self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "105,712")
+            netbench.launch("Client3", out, 106, 102, 107, args)
+            self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "107,592")
 
 
 class LinkTests(unittest.TestCase):
@@ -323,6 +330,32 @@ class LinkTests(unittest.TestCase):
         self.assertIsNotNone(link.delay_ms(b"\x06", False, 3.032))
         link.validate()
         self.assertEqual(link.dropped, 2)
+
+    def test_signed_control_tick_encoding(self):
+        for tick, wire in ((63, "3f"), (64, "40 00"), (127, "7f 00"), (128, "80 01"),
+                           (213, "55 01"), (8192, "80 40 00")):
+            self.assertEqual(netbench.packed_tick(tick), bytes.fromhex(wire))
+
+    def test_departure_loses_one_guests_input_only_on_the_direct_route(self):
+        self.assertEqual(netbench.route_profile("leave-input", 1, 3, 3), "leave-input")
+        for pair in ((0, 3), (0, 1), (1, 2), (2, 3)):
+            self.assertEqual(netbench.route_profile("leave-input", *pair, 3), "wan")
+
+        def packet(nr, tick, kind=0x40):
+            return struct.pack("=BIIIBB", 4, nr, nr, 5, kind, 3) + bytes.fromhex(tick) + b"\x00"
+
+        link = netbench.Link("leave-input", 7, trigger=213)
+        final = packet(257, "55 01")
+        self.assertIsNotNone(link.delay_ms(final, True))
+        self.assertIsNotNone(link.delay_ms(packet(255, "55 01", 0x43), False))
+        self.assertIsNotNone(link.delay_ms(packet(256, "54 01"), False))
+        with self.assertRaisesRegex(ValueError, "departing guest"):
+            link.validate()
+        self.assertIsNone(link.delay_ms(final, False))
+        self.assertIsNone(link.delay_ms(final, False))  # repair
+        self.assertIsNotNone(link.delay_ms(packet(258, "56 01"), False))
+        self.assertEqual(link.dropped, 2)
+        link.validate(require_direct=True)
 
     def test_peer_outage_cuts_only_an_established_guest_pair(self):
         self.assertEqual(netbench.route_profile("peer-outage", 1, 2), "peer-outage")

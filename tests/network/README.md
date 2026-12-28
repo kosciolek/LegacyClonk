@@ -220,6 +220,15 @@ python3 -B tests/network/netbench.py --scenario track --profile leave --server \
 
 The last guest leaves 32 steps after the measured window, allowing pending inputs to execute. The HTML report and `departure_gap_ms` in the summary show the longest step during this extra period. The driver fails on a gap over one second or if the remaining peers cannot complete another 60 synchronized steps with scripted input. Keep the ordinary step budgets for play before the departure.
 
+To test a missing input separately from the goodbye, use two guests on a server or at least three players including the host.
+
+```sh
+python3 -B tests/network/netbench.py --scenario track --profile leave-input --server \
+  --frames 120 --warmup 60 --seed 23
+```
+
+The last guest can reach the host. On the link from that guest to Client, the relay drops one input near departure and every copy of it. It selects the control tick from the packet because direct connections can start at different times. Both the targeted loss and continued play must be observed. Use `--rate 2` when testing a build that defaults to sending every other frame.
+
 ## Where the stalls came from
 
 * The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
@@ -326,6 +335,7 @@ python3 -B tests/network/suite.py --sweep-keys --launcher ./run.sh \
 | `reorder` | WAN with independent delivery order |
 | `recovery` | Drop one host control and its first repair request |
 | `leave` | Block the last guest's outgoing UDP to the host for 15 ms at departure and check that play resumes |
+| `leave-input` | Drop one departing guest's input to another guest while the host receives it. Requires direct decentralized play |
 | `peer-outage` | Drop all direct UDP between the first two guests for four seconds during play. Requires two guests and decentralized controls |
 | `stale` | Drop one host control and delay its first repair request until a later acknowledgment overtakes it |
 | `burst` | Block host traffic for 6 ms every 32 controls |
