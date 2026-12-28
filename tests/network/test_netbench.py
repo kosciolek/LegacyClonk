@@ -575,6 +575,60 @@ class LinkTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_paired_runs_separate_server_cost_from_the_worst_player(self):
+        def game(seed, a, b, host, rate):
+            def peer(n):
+                return dict(hitches=n, p99_ms=30, max_ms=55 + n, input_p95_ms=70 + n,
+                            input_moves=39, input_presses=40)
+            return dict(profile="wan", seed=seed, rate=rate, mode=0, frame_ms=28, frames=880, warmup=60,
+                        keyboard=True, render=True, via_host=False, scenario="track", server=True,
+                        peers={"Host": peer(host), "Client": peer(a), "Client2": peer(b)})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folders = [Path(tmp) / str(i) for i in range(4)]
+            for f in folders:
+                f.mkdir()
+            pairs = [folders[:2], folders[2:]]
+            first = game(7, 0, 3, 10, 2)
+            next_game = game(23, 3, 2, 20, 2)
+
+            def save(f, run):
+                (f / "summary.json").write_text(json.dumps(run))
+
+            for f, run in zip(folders, [first, game(7, 1, 0, 10, 1), next_game, game(23, 1, 4, 22, 1)]):
+                save(f, run)
+            result = compare.compare_pairs(pairs)
+            self.assertEqual(result["seeds"], [7, 23])
+            self.assertEqual(result["metrics"]["hitches"], dict(before=3, after=2.5, minimum=-2,
+                                                               maximum=1, lower=1, higher=1))
+            self.assertEqual(result["metrics"]["server_hitches"]["after"], 16)
+            self.assertEqual(result["metrics"]["input_p95_ms"]["before"], 73)
+            self.assertNotIn("input_move_p95_ms", result["metrics"])
+            self.assertEqual(result["moves"], [[156, 160], [156, 160]])
+            self.assertEqual(result["runs"][1]["after"]["hitches"], 4)
+            self.assertEqual(result["runs"][0]["before"]["server_hitches"], 10)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                compare.compare_pairs([pairs[0], pairs[0]])
+            save(folders[2], dict(next_game, smoothing="off"))
+            with self.assertRaisesRegex(ValueError, "smoothing"):
+                compare.compare_pairs(pairs)
+            for field, value in (("seed", 7), ("rate", 1), ("frames", 200), ("profile", "loss")):
+                save(folders[2], dict(next_game, **{field: value}))
+                with self.assertRaisesRegex(ValueError, field):
+                    compare.compare_pairs(pairs)
+            # Two matched loss runs cannot be pooled with a clean pair.
+            save(folders[2], dict(next_game, profile="loss"))
+            save(folders[3], dict(game(23, 1, 4, 22, 1), profile="loss"))
+            with self.assertRaisesRegex(ValueError, "profile"):
+                compare.compare_pairs(pairs)
+
+    def test_playing_host_counts_towards_worst_player_results(self):
+        host, guest = dict(hitches=3, input_p95_ms=None), dict(hitches=0, input_p95_ms=88)
+        row = compare.match_metrics(dict(peers={"Host": host, "Client": guest}))
+        self.assertEqual(row["hitches"], 3)
+        self.assertNotIn("server_hitches", row)
+        self.assertNotIn("input_p95_ms", row)
+
     def test_compare_overlays_each_peer_without_replacing_inputs(self):
         baseline = dict(profile="wan", seed=7, rate=2, mode=0, frame_ms=28, frames=1, warmup=1,
                         keyboard=False, render=False, via_host=False, scenario="game.c4s",

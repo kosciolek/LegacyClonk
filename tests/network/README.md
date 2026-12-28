@@ -792,6 +792,28 @@ python3 -B tests/network/compare.py /tmp/lc-before /tmp/lc-after
 
 For code changes, first run CTest or both fast suites. Follow with WAN, jitter and LAN runs. Check `reorder`, `recovery` and `stale` after transport changes. Use `--keyboard --smooth-host` after rendering changes to verify that peers with different drawing settings stay synchronized. Use another seed and a longer run for random loss. Do not compare tests that lost a player, even if the remaining game looks smooth.
 
+### Compare repeated games
+
+Use several seeds and alternate which build goes first. Keep both runs of each pair on the same seed. This example compares two control rates using the current executable in console mode for the non-playing host.
+
+```sh
+runs=$(mktemp -d)
+for run in 7-2 7-1 19-1 19-2 83-2 83-1
+do
+  python3 -B tests/network/netbench.py --server --scenario track --profile wan \
+    --rate "${run#*-}" --seed "${run%-*}" --frames 530 --warmup 60 \
+    --out "$runs/$run" || break
+done
+python3 -B tests/network/compare.py "$runs/7-2" "$runs/7-1" \
+  --repeat "$runs/19-2" "$runs/19-1" --repeat "$runs/83-2" "$runs/83-1"
+```
+
+With `--repeat`, the tool reads each saved `summary.json` and prints the mean across runs. For each timing metric it first takes the worst player in each match. The `server_` rows cover the non-playing host. For example, `input_move_p95_ms` is the mean of the worse player's P95 in each match. Check walking starts against presses for coverage.
+
+**Min** and **Max** show the range of paired changes, after minus before. **Lower** and **Higher** count pairs and omit ties. In the 150 ms server test with a 25 ms player connection, all three matches had faster walking response by 59–64 ms. In all three the host fell farther behind, by 51–57 ms.
+
+The aggregate JSON includes the individual results in command line order. The table skips metrics missing in any run. For a fresh synchronization check and an interactive report of an individual pair, run the same comparison on just that pair without `--repeat`.
+
 ### Inspect results
 
 * **report.html** is a standalone interactive timeline. It opens at the longest interval. Move the pointer or use the slider and Next hitch to inspect the same simulation frame on every machine.
