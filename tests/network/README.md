@@ -196,6 +196,28 @@ python3 -B tests/network/netbench.py --server --scenario track --profile peer-ou
 
 The relay waits for fresh direct controls in both directions and then drops all UDP between those guests for four seconds. It requires fresh controls in both directions again after the interruption. Replayed packets alone cannot pass that check. Try `--players 4` with or without `--server` to include unaffected guests. The maximum gap budget matters because a single freeze may barely affect P99.
 
+The two guests still send direct traffic during the outage. After waiting at least 150 ms for a direct peer, a guest with both its own input and the host's asks the host for the missing turn. Slow routes allow about two round trips for normal repair, up to one second. This uses the existing replay request. [GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets/blob/master/src/steamnetworkingsockets/clientlib/steamnetworkingsockets_p2p.cpp#L1036-L1084) also checks connectivity when selecting routes. Here only the affected guest needs an extra copy.
+
+The host can send complete controls to that guest for 2.5 seconds when it already has the requested turn. This also lets other players continue. A guest that still lacks the direct input for the current tick and six ticks earlier can renew after 1.5 seconds. Both routes use the same tick numbers and the simulation executes each turn once. The normal connection timeout and reconnection logic continue in parallel.
+
+These are the longest steps across all processes in the Track test above. The two guests lost their direct connection for four seconds in every match.
+
+| Setup | Previous behavior | Temporary replay via host |
+| --- | ---: | ---: |
+| Two guests, standalone server | 4,144 ms | 273 ms |
+| Four players including the host | 4,520 ms | 278 ms |
+| Four guests, standalone server | 4,572 ms | 353 ms |
+
+The server also ran with four guests and just the link between the first two interrupted. The other guests kept receiving about 36 controls per second each. Helping a guest costs a second stream of controls until the route recovers and the replay expires. Host congestion or loss of the host connection can still stall the match.
+
+In a separate windowed comparison with SDL input, the two-client server case went from a 4,429 ms maximum gap to 282 ms. The slower player saw 69 draws with movement per second instead of 55. P95 key to first draw rose from 95 to 123 ms while input took a longer route for part of the match. The earlier game stopped for four seconds, so its input percentile mostly measures play outside the outage. Total traffic across all three processes rose from 5,173 to 5,963 datagrams, including startup and recovery.
+
+The four-player windowed run had four hitches instead of two. Across 530 steps the worst total time beyond the usual 28 ms in those hitches fell from 4,197 to 268 ms. Check both the number and length of pauses when changing recovery.
+
+In a longer local test, the two guests on a standalone server lost both directions of their direct link for 38 seconds. The longest step took 277 ms and the match stayed synchronized. A 16-second one-way interruption gave a 276 ms maximum. At 190 ms RTT with a 12-second interruption, that rose to 656 ms.
+
+Recovery can fill a slow upload. With `--server --profile peer-outage --uplink 96 100`, Track, 720 measured steps, 60 warmup steps and seed 23, the longest pause fell from 4,346 to 567 ms. The number of hitches rose from 3 to 35 and P95 queued input rose from 86 to 477 ms. The host can run out of room for extra controls and guests can flood their queues repairing old packets when the route returns. Run the same test without the outage to tell these costs apart.
+
 ### Leaving a match
 
 A guest sends a final message on its ordered connection and closes UDP. When both packets left less than a millisecond apart, one short interruption could lose them together. The server would wait for its 30-second ping timeout, even if the guest had closed TCP cleanly. The departing guest now notifies both connections before closing either, allowing 32 ms between the message and the UDP close. This adds no packets. A host removing a player never sleeps for this.

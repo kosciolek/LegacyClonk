@@ -116,7 +116,35 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 	const bool ready = iControlReady >= iTick;
 	waitingForTick = ready ? -1 : iTick;
 	if (!ready && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Wait();
+	if (!ready && !fHost && fRunning && fActivated && eMode == CNM_Decentral &&
+	    iWaitStart != -1 && iTargetTick < 0 && !pSyncCtrlQueue && iControlReady + 1 == iTick)
+	{
+		// If we have both local and host input, the host may also have
+		// the peer's packet. Use its existing request and replay path.
+		const auto now = timeGetTime();
+		if (hostRelay.CanRequest(now, now - iWaitStart, timing.AverageUs() / 1000) && MissingDirectControl(iTick))
+		{
+			CtrlLock.Clear();
+			if (pNetwork->Clients.SendMsgToHost(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(iTick))))
+				hostRelay.Start(now);
+		}
+	}
 	return ready;
+}
+
+bool C4GameControlNetwork::MissingDirectControl(int32_t tick)
+{
+	// CtrlReady holds CtrlCSec. Resource loading or a missing control
+	// from the host itself cannot be helped by another copy via the host.
+	if (getCtrl(C4ClientIDAll, tick) || !getCtrl(iClientID, tick) || !getCtrl(C4ClientIDHost, tick)) return false;
+	CStdLock ClientLock(&ClientsCSec);
+	for (auto client = pClients; client; client = client->pNext)
+	{
+		const auto id = client->getClientID();
+		if (getCtrl(id, tick)) continue;
+		if (const auto peer = pNetwork->Clients.GetClientByID(id); peer && peer->getMsgConn()) return true;
+	}
+	return false;
 }
 
 bool C4GameControlNetwork::CtrlOverflow(int32_t iTick) const
@@ -434,6 +462,7 @@ void C4GameControlNetwork::SetRunning(bool fnRunning, int32_t inTargetTick) // b
 	CStdLock CtrlLock(&CtrlCSec);
 	waitingForTick = -1;
 	timing.CancelInput();
+	hostRelay = {};
 	iWaitStart = -1;
 	fRunning = false;
 	// set
@@ -474,6 +503,11 @@ void C4GameControlNetwork::SetCtrlMode(C4GameControlNetworkMode enMode) // by ma
 	// no change?
 	if (eMode == enMode) return;
 	timing.CancelInput();
+	hostRelay = {};
+	{
+		CStdLock ClientLock(&ClientsCSec);
+		for (auto client = pClients; client; client = client->pNext) client->relay = {};
+	}
 	// set mode
 	eMode = enMode;
 	// changed to decentral? rebroadcast all own control
@@ -496,19 +530,33 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	// GetControl holds CtrlCSec. Only look at active clients.
 	CStdLock ClientLock(&ClientsCSec);
 	C4ControlPaths paths;
+	const auto now = timeGetTime();
+	const bool assisted = hostRelay.Active(now);
+	bool renew = false;
 	const bool centralClient = eMode != CNM_Decentral && !fHost;
 	bool hasRemote = centralClient;
 	for (auto client = pClients; client; client = client->pNext)
 	{
 		const auto id = client->getClientID();
-		if (const auto ctrl = getCtrl(id, complete.getCtrlTick()))
+		const auto ctrl = getCtrl(id, complete.getCtrlTick());
+		if (ctrl)
 			client->AddPerf(ctrl->getTime() - iWaitStart);
 
 		if (id == iClientID) continue;
 		hasRemote = true;
 		const auto remote = pNetwork->Clients.GetClientByID(id);
 		if (remote && remote->getMsgConn())
+		{
 			paths.Add(remote->getMsgConn()->getPingTime());
+			if (assisted && !ctrl && id != C4ClientIDHost)
+			{
+				paths.tunneled = true;
+				// A direct packet can trail the host's copy by a step.
+				// Only renew if the peer is still several ticks behind.
+				if (hostRelay.ShouldRenew(now) && !getCtrl(id, complete.getCtrlTick() - 6))
+					renew = true;
+			}
+		}
 		else
 			paths.tunneled = true;
 	}
@@ -517,6 +565,11 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 		timing = {};
 		return;
 	}
+	// Our most recent send already went to the host on the same ordered
+	// connection. Request that tick to avoid replaying a whole backlog.
+	if (renew && iTargetTick < 0 && !pSyncCtrlQueue &&
+	    pNetwork->Clients.SendMsgToHost(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(iControlSent))))
+		hostRelay.Start(now);
 
 	// The host can forward packets even when it has no active player.
 	if (!fHost)
@@ -604,6 +657,7 @@ void C4GameControlNetwork::OnResComplete(C4Network2Res *pRes)
 
 void C4GameControlNetwork::HandleControl(int32_t iByClientID, const C4GameControlPacket &rPkt)
 {
+	CStdLock CtrlLock(&CtrlCSec);
 	// already got that control? just ignore
 	if (getCtrl(rPkt.getClientID(), rPkt.getCtrlTick())) return;
 	// create copy, add to list
@@ -619,6 +673,18 @@ void C4GameControlNetwork::HandleControl(int32_t iByClientID, const C4GameContro
 void C4GameControlNetwork::HandleControlReq(const C4PacketControlReq &rPkt, C4Network2IOConnection *pConn)
 {
 	CStdLock CtrlLock(&CtrlCSec);
+	// A guest which already supplied this tick can be missing another
+	// guest's direct controls. Cover subsequent ticks while that route
+	// recovers. Joining clients and ordinary catch-up use just the replay.
+	if (fHost && fRunning && eMode == CNM_Decentral && iTargetTick < 0 &&
+	    getCtrl(pConn->getClientID(), rPkt.getCtrlTick()))
+	{
+		CStdLock ClientLock(&ClientsCSec);
+		// CopyClientList initializes the first expected tick on each
+		// restart. A pre-departure replay must not turn on forwarding.
+		if (auto client = getClient(pConn->getClientID()); client && rPkt.getCtrlTick() >= client->getNextControl())
+			client->relay.OnRequest(timeGetTime(), getCtrl(C4ClientIDAll, rPkt.getCtrlTick()) != nullptr);
+	}
 	for (int iTick = rPkt.getCtrlTick(); ; iTick++)
 	{
 		// search complete control
@@ -873,6 +939,18 @@ C4GameControlPacket *C4GameControlNetwork::PackCompleteCtrl(int32_t iTick)
 	// host: send to clients (central and async mode)
 	if (eMode != CNM_Decentral)
 		Game.Network.Clients.BroadcastMsgToConnClients(MkC4NetIOPacket(PID_Control, *pComplete));
+	else if (fHost && iTargetTick < 0)
+	{
+		// As in HandleControlReq, replay the whole control in client ID
+		// order. A copy arriving after local completion is ignored.
+		for (auto client = pClients; client; client = client->pNext)
+			if (client->relay.Active(pComplete->getTime()))
+				if (auto conn = pNetwork->NetIO.GetMsgConnection(client->getClientID()))
+				{
+					conn->Send(MkC4NetIOPacket(PID_Control, *pComplete));
+					conn->DelRef();
+				}
+	}
 
 	// advance control request time
 	iNextControlReqeust = std::max<uint32_t>(iNextControlReqeust, timeGetTime() + C4ControlRequestInterval);

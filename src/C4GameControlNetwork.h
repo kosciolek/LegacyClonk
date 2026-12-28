@@ -77,6 +77,7 @@ protected:
 
 	// Input scheduling and statistics
 	C4ControlTiming timing; // main thread only
+	C4ControlRelay hostRelay; // guest requesting a stalled control
 	int32_t iWaitStart;
 	int32_t iTargetFPS;
 
@@ -159,6 +160,7 @@ public:
 
 protected:
 	bool CanSamplePlayerInput() const;
+	bool MissingDirectControl(int32_t tick);
 
 	// clients
 	void AddClient(int32_t iClientID, const char *szName); // by main thread
@@ -239,6 +241,7 @@ protected:
 
 	// performance data
 	int32_t iPerformance;
+	C4ControlRelay relay; // host sending a temporary copy of completed controls
 
 	// list (C4GameControl)
 	C4GameControlClient *pNext;

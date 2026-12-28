@@ -33,6 +33,45 @@ int main()
 	paths.tunneled = true;
 	assert(paths.Transit(false) == 63);
 
+	// A stalled direct peer can be bypassed via the host. Ordinary
+	// repairs get the first chance. One outage must not cause a request
+	// per frame or permanently turn on the extra stream of controls.
+	C4ControlRelay assist;
+	const auto wrap = std::numeric_limits<std::uint32_t>::max() - 150;
+	assert(!assist.Active(wrap));
+	assert(!assist.CanRequest(wrap, 149, 35));
+	assert(assist.CanRequest(wrap, 150, 35));
+	// On a slow route wait for a normal repair before burdening the host.
+	assert(!assist.CanRequest(wrap, 399, 100));
+	assert(assist.CanRequest(wrap, 400, 100));
+	assert(assist.CanRequest(wrap, 1000, 900));
+	assert(!assist.ShouldRenew(wrap));
+	assist.Start(wrap);
+	assert(!assist.CanRequest(wrap + 999, 1100, 35));
+	assert(!assist.CanRequest(wrap + 1000, 1, 35));
+	assert(assist.CanRequest(wrap + 1000, 1100, 35));
+	assert(!assist.ShouldRenew(wrap + 1499));
+	assert(assist.ShouldRenew(wrap + 1500));
+	assist.Start(wrap + 1500);
+	assert(!assist.ShouldRenew(wrap + 2500));
+	assert(assist.Active(wrap + 3999));
+	assert(!assist.ShouldRenew(wrap + 4000));
+	assert(!assist.Active(wrap + 4000));
+	assert(!assist.Active(wrap));
+
+	// A stalled sender can delay healthy peers too. The host cannot
+	// help if it doesn't have the original tick either. A renewal can
+	// name a still-incomplete future tick to avoid replaying a backlog.
+	C4ControlRelay forwarding;
+	forwarding.OnRequest(wrap, false);
+	assert(!forwarding.Active(wrap));
+	forwarding.OnRequest(wrap, true);
+	assert(forwarding.Active(wrap + 1499));
+	forwarding.OnRequest(wrap + 1500, false);
+	assert(forwarding.Active(wrap + 3999));
+	forwarding.OnRequest(wrap + 4000, false);
+	assert(!forwarding.Active(wrap + 4000));
+
 	C4ControlTiming t;
 	std::uint32_t now = 0;
 	auto tick = [&](int transit, int delta = 56, bool late = false)

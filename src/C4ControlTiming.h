@@ -28,6 +28,42 @@ struct C4ControlPaths
 	}
 };
 
+// Give the direct UDP connection time to repair an ordinary loss.
+// Bound both emergency requests and how long a host sends extra controls.
+class C4ControlRelay
+{
+public:
+	bool CanRequest(std::uint32_t now, std::uint32_t waited, int transitMs) const
+	{
+		// Allow about two round trips on slower routes.
+		const auto delay = std::clamp(4 * transitMs, 150, 1000);
+		return waited >= static_cast<std::uint32_t>(delay) && (!start || now - *start >= 1000);
+	}
+
+	bool ShouldRenew(std::uint32_t now) const
+	{
+		return start && now - *start >= Duration - 1000 && now - *start < Duration;
+	}
+
+	// The initial replay can only fill a gap if the host has this tick.
+	// Later renewals name a recent send, possibly ahead of the host.
+	void OnRequest(std::uint32_t now, bool complete)
+	{
+		if (complete || Active(now)) Start(now);
+	}
+
+	void Start(std::uint32_t now) { start = now; }
+	bool Active(std::uint32_t now)
+	{
+		if (start && now - *start >= Duration) start.reset();
+		return start.has_value();
+	}
+
+private:
+	static constexpr std::uint32_t Duration = 2500;
+	std::optional<std::uint32_t> start;
+};
+
 // Local input scheduling only. All peers still execute the entire, ordered
 // control for a tick. The clock never enters the deterministic simulation.
 class C4ControlTiming
