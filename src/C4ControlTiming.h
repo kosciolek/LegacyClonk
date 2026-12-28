@@ -53,9 +53,11 @@ public:
 
 	// The initial replay can only fill a gap if the host has this tick.
 	// Later renewals name a recent send, possibly ahead of the host.
-	void OnRequest(std::uint32_t now, bool complete)
+	bool OnRequest(std::uint32_t now, bool complete)
 	{
-		if (complete || Active(now)) Start(now);
+		if (!complete && !Active(now)) return false;
+		Start(now);
+		return true;
 	}
 
 	void Start(std::uint32_t now) { start = now; }

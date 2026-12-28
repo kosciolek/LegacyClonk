@@ -172,13 +172,15 @@ int main()
 	// help if it doesn't have the original tick either. A renewal can
 	// name a still-incomplete future tick to avoid replaying a backlog.
 	C4ControlRelay forwarding;
-	forwarding.OnRequest(wrap, false);
+	// Only a guaranteed stream of complete controls can replace
+	// the ordinary replay of individual, still-incomplete turns.
+	assert(!forwarding.OnRequest(wrap, false));
 	assert(!forwarding.Active(wrap));
-	forwarding.OnRequest(wrap, true);
+	assert(forwarding.OnRequest(wrap, true));
 	assert(forwarding.Active(wrap + 1499));
-	forwarding.OnRequest(wrap + 1500, false);
+	assert(forwarding.OnRequest(wrap + 1500, false));
 	assert(forwarding.Active(wrap + 3999));
-	forwarding.OnRequest(wrap + 4000, false);
+	assert(!forwarding.OnRequest(wrap + 4000, false));
 	assert(!forwarding.Active(wrap + 4000));
 
 	// A direct link that starts delivering again after a host replay

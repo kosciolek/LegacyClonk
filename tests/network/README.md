@@ -304,6 +304,32 @@ When the nearby players send just one turn ahead, a broken direct link can cause
 
 Repeat the distant-server test with `--warmup 180 --frames 1050 --profile peer-outage`, replacing `--link 150 15 0` with `--route Host Client 150 15 0 --route Host Client2 150 15 0`. Keep the 25 ms player link. During the four-second outage, the slower guest's extra time in hitches averaged 570 ms originally, 485 ms with the shorter input queue, and 327 ms with the extra sends. Its average longest gap was 512, 360 and 355 ms. The host had eight hitches across three runs instead of seven. Its average extra time fell from 350 to 183 ms. The next few keys can spend longer in the queue. With a restricted upload the replay burst can still overwhelm the server. At 96 kbit/s with a 100 ms queue, one 720-step match with seed 23 saw 383 queue drops instead of 259. Extra time in the worse guest's pauses rose from 2.85 to 3.38 seconds.
 
+### Replaying completed turns without sending future controls twice
+
+A server can be many turns ahead in the controls it sends. When the two players lost contact and both requested help, the server sent the missing turns and then repeated its individual packets from later turns to each player. In one run each reply contained 13 extra packets. A new copy in the reliable stream occupies a second spot in the queue, even when the recipient already has the original.
+
+When the server is already forwarding complete turns to a player, it now replays every completed turn from the requested one onward and stops at the first incomplete one. The stream delivers that one as soon as the server has all the inputs. Joining, synchronizing a stop and recovery without a live stream retain the full replay.
+
+The following tests used Track for 720 steps after 180 warmup steps. A four-second outage affected just the first two guests. The upload capacity was shared by all connections from each machine with a 100 ms queue. Each row gives the mean over seeds 7, 19 and 83. Drops include startup on every machine. Excess is the time beyond 28 ms in gaps longer than 42 ms for the worse player in each match. Remote input is the worse player's P95 from queuing to execution on another player's machine. Each cell compares the earlier build (`44eeae78`), the shorter player queues with help during an interruption, then the same code with the smaller replay. The group scheduling rules are identical across the three builds.
+
+Use `--server --profile peer-outage --scenario track --warmup 180 --frames 720` with `--uplink KBPS 100` on limited links. A distant server uses the routes above. For mixed distances, use those same three overrides and add `--players 4`. All other routes use 70 ms RTT with ±7 ms jitter. Omit `--server` for a playing host.
+
+| Players and upload per sender (kbit/s) | Queue drops | Excess (ms) | Longest step (ms) | P95 remote input (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 2 guests, distant server, 96 | 219 → 280 → 3 | 2779 → 2856 → 392 | 751 → 576 → 369 | 599 → 638 → 247 |
+| 2 guests, distant server, 128 | 21 → 108 → 0 | 1013 → 1678 → 374 | 590 → 521 → 375 | 254 → 430 → 221 |
+| 2 guests, 96 | 142 → 229 → 3 | 1602 → 2070 → 361 | 381 → 512 → 338 | 363 → 384 → 162 |
+| 4 guests, 192 | 55 → 16 → 11 | 694 → 440 → 370 | 348 → 346 → 337 | 256 → 181 → 143 |
+| 4 guests, mixed distances, 192 | 109 → 25 → 13 | 1376 → 857 → 672 | 642 → 598 → 585 | 363 → 259 → 234 |
+| 4 including host, 192 | 7 → 7 → 6 | 316 → 325 → 315 | 312 → 320 → 317 | 124 → 129 → 129 |
+| 2 guests, distant server, unlimited | — | 571 → 342 → 347 | 517 → 355 → 358 | 204 → 212 → 193 |
+| 4 guests, unlimited | — | 279 → 259 → 270 | 277 → 275 → 280 | 109 → 112 → 118 |
+| 8 guests, 512 | 110 → 122 → 123 | 486 → 562 → 660 | 331 → 335 → 323 | 143 → 147 → 154 |
+
+On the distant 96 kbit/s link the remaining three drops all happened at startup. The replay itself no longer overflowed the queue. At 128 kbit/s the server also absorbed the opening burst. With unlimited upload the main benefit came from filling the shorter queue during the wait. Remote input on the four-guest link was 9 ms slower than the earliest build in these three matches.
+
+Eight guests exposed a separate problem. Once the first two had stopped sending, the six others could also run out of turns. If the server was still waiting for a player, it could send all available inputs for many future turns to each of those six. The queue lost an average of 62 packets after the outage began. Extra time in hitches rose to 660 ms even though the longest pause was a little shorter.
+
 ### Connecting guests with different pings
 
 The first guest can try to connect while the second is still joining. If that handshake fails, the second guest can call back before the next cleanup pass. The lookup used to find the failed attempt and reject the new connection. Failed UDP handshakes now release the address immediately. A fresh attempt still goes through the normal acceptance checks. TCP, connections with packets to recover and the retry schedule are unchanged.

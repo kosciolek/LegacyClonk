@@ -748,6 +748,7 @@ void C4GameControlNetwork::HandleControlReq(const C4PacketControlReq &rPkt, C4Ne
 	// A guest which already supplied this tick can be missing another
 	// guest's direct controls. Cover subsequent ticks while that route
 	// recovers. Joining clients and ordinary catch-up use just the replay.
+	bool forwarding = false;
 	if (fHost && fRunning && eMode == CNM_Decentral && iTargetTick < 0 &&
 	    getCtrl(pConn->getClientID(), rPkt.getCtrlTick()))
 	{
@@ -755,7 +756,7 @@ void C4GameControlNetwork::HandleControlReq(const C4PacketControlReq &rPkt, C4Ne
 		// CopyClientList initializes the first expected tick on each
 		// restart. A pre-departure replay must not turn on forwarding.
 		if (auto client = getClient(pConn->getClientID()); client && rPkt.getCtrlTick() >= client->getNextControl())
-			client->relay.OnRequest(timeGetTime(), getCtrl(C4ClientIDAll, rPkt.getCtrlTick()) != nullptr);
+			forwarding = client->relay.OnRequest(timeGetTime(), getCtrl(C4ClientIDAll, rPkt.getCtrlTick()) != nullptr);
 	}
 	for (int iTick = rPkt.getCtrlTick(); ; iTick++)
 	{
@@ -767,6 +768,11 @@ void C4GameControlNetwork::HandleControlReq(const C4PacketControlReq &rPkt, C4Ne
 			pConn->Send(MkC4NetIOPacket(PID_Control, *pCtrl));
 			continue;
 		}
+		// PackCompleteCtrl will forward each new turn as soon as it
+		// is ready. Replaying all the partial future turns now can
+		// fill the host's upload queue before the next player asks.
+		// Keep the full replay when synchronizing a stop.
+		if (forwarding && !pSyncCtrlQueue) break;
 		// send everything we have for this tick (this is an emergency case, so efficiency
 		// isn't that important for now).
 		bool fFound = false;
