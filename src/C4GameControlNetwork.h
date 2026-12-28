@@ -163,7 +163,7 @@ public:
 protected:
 	bool CanSamplePlayerInput() const;
 	bool HasTwoPlayerUDP() const;
-	std::optional<int32_t> MissingDirectControl(int32_t tick);
+	std::optional<int32_t> StalledDirectPeer(int32_t tick, std::uint32_t now);
 
 	// clients
 	void AddClient(int32_t iClientID, const char *szName); // by main thread

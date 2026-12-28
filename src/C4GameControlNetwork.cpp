@@ -126,9 +126,7 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 		// If we have both local and host input, the host may also have
 		// the peer's packet. Use its existing request and replay path.
 		const auto now = timeGetTime();
-		const auto missing = hostRelay.CanRequest(now, now - iWaitStart, timing.AverageUs() / 1000, echoedTick)
-		                   ? MissingDirectControl(iTick) : std::nullopt;
-		if (missing)
+		if (const auto missing = StalledDirectPeer(iTick, now))
 		{
 			CtrlLock.Clear();
 			if (pNetwork->Clients.SendMsgToHost(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(iTick))))
@@ -147,8 +145,11 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 	return ready;
 }
 
-std::optional<int32_t> C4GameControlNetwork::MissingDirectControl(int32_t tick)
+std::optional<int32_t> C4GameControlNetwork::StalledDirectPeer(int32_t tick, std::uint32_t now)
 {
+	// Skip the search until even the fastest link could qualify.
+	const auto waited = now - iWaitStart;
+	if (!hostRelay.CanRequest(now, waited, 0, echoedTick)) return std::nullopt;
 	// CtrlReady holds CtrlCSec. Resource loading or a missing control
 	// from the host itself cannot be helped by another copy via the host.
 	if (getCtrl(C4ClientIDAll, tick) || !getCtrl(iClientID, tick) || !getCtrl(C4ClientIDHost, tick)) return std::nullopt;
@@ -157,7 +158,9 @@ std::optional<int32_t> C4GameControlNetwork::MissingDirectControl(int32_t tick)
 	{
 		const auto id = client->getClientID();
 		if (getCtrl(id, tick)) continue;
-		if (const auto peer = pNetwork->Clients.GetClientByID(id); peer && peer->getMsgConn()) return id;
+		if (const auto peer = pNetwork->Clients.GetClientByID(id); peer && peer->getMsgConn())
+			if (hostRelay.CanRequest(now, waited, timing.AverageUs() / 1000, echoedTick, peer->getMsgConn()->getPingTime()))
+				return id;
 	}
 	return std::nullopt;
 }

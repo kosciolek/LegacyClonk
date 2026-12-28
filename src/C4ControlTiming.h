@@ -39,10 +39,14 @@ struct C4ControlPaths
 class C4ControlRelay
 {
 public:
-	bool CanRequest(std::uint32_t now, std::uint32_t waited, int transitMs, std::int32_t echoedTick = -1) const
+	bool CanRequest(std::uint32_t now, std::uint32_t waited, int transitMs, std::int32_t echoedTick = -1,
+	                int peerPingMs = -1) const
 	{
-		// Allow about two round trips on slower routes.
-		const auto delay = static_cast<std::uint32_t>(std::clamp(4 * transitMs, 150, 1000));
+		// Allow two round trips to repair the missing input. The
+		// slowest link in the match may have delivered its own input.
+		int roundTrip = 2 * transitMs;
+		if (peerPingMs >= 0) roundTrip = std::min(roundTrip, peerPingMs);
+		const auto delay = static_cast<std::uint32_t>(std::clamp(2 * roundTrip, 150, 1000));
 		// If the first reply could only supply part of a turn, allow
 		// one earlier retry. A complete reply may still be in flight
 		// on a slow server connection if we have heard nothing.

@@ -80,13 +80,13 @@ For each marked pause and each of the longest steps, `timing_report.py` shows th
 * **L1** samples each control route about once a second. It gives the remote peer, UDP, TCP, forwarding or pending status, last round trip, requested fragments including retries and approximate bytes per second in and out. A forwarded peer has no separate connection statistics. Check the host route as well. A request count is a snapshot of a completed interval. It cannot give an exact packet loss percentage.
 * **P1** reports progress once a second, even while waiting. The report shows the longest sampled time since an advance while a control was missing. A gap without an ending frame has no completed step to measure. Check overruns and missing frames before drawing conclusions. Pausing or resynchronizing resets the interval.
 * **M1** marks a frame manually.
-* **R1** records a guest's request for the host to replay a turn during live play. It includes the tick and the first missing directly connected peer found before the request. There can be several missing inputs. This does not identify which direction, connection or machine caused a delay. A renewal of ongoing assistance does not count as a new missing turn.
+* **R1** records a guest's request for the host to replay a turn during live play. It includes the tick and the first missing directly connected peer that qualified for the request. There can be several missing inputs. This does not identify which direction, connection or machine caused a delay. A renewal of ongoing assistance does not count as a new missing turn.
 
 All row types start with the recording ID, local client number, elapsed milliseconds and frame. Recording IDs are local. Match frames across machines in the same game.
 
 In a four-guest test, frame 201 on peer 4 had a gap of 271 ms. Peer 0, the host, supplied the complete turn. The report now shows that 74 ms before the step finished, peer 4 was still missing peer 3's input for tick 200. The preceding step shows another useful distinction. When the same guest requested tick 199, it was missing peer 2, which was waiting on a different connection. A missing input can be a consequence of a pause somewhere else.
 
-In six matches with 25 recordings on macOS, the relay saw all 19 logged requests for the corresponding turns. For every request the host's own message had already arrived and the named player's direct message had yet to arrive in the simulation. The final contributor was the host in 12 of these steps. The other seven steps showed another player as the last source.
+In six matches with 25 recordings on macOS, the relay saw all 19 logged requests for the corresponding turns. For every request the host's own message had already arrived and the named player's direct message had yet to arrive in the simulation. The final contributor was the host in 12 of these steps. The other seven steps showed another player as the last source. Across 22 matches including different link delays, limited uploads and departures, all 116 recorded requests from 108 files matched the corresponding packets and completed steps.
 
 `queue_ms` measures from the oldest local player control in a batch to submission. `input_ms` measures from that same point until the game consumes the corresponding turn. It excludes time before input entered the game queue. A control can have no visible effect or be skipped in asynchronous mode. For visible motion use the [windowed movement test](#time-to-the-first-pixel-of-a-walk).
 
@@ -386,6 +386,26 @@ An affected guest used to wait one second before asking again. The host includes
 In two console runs of `--case two-outages` on macOS, with seeds 7 and 23, the longest gap across the four players and the dedicated host fell from 1000–1028 to 281–282 ms. Adding seeds 19 and 83 and repeating all four with SDL key presses gave 275–284 ms across all eight updated matches. In the windowed matches the longest pause in movement was 258–263 ms. 512 of 512 key presses produced a measured walking start.
 
 Two shorter pauses can still be noticeable. In the console runs at seeds 7 and 23 the largest total time lost to hitches per machine fell from 1.26–1.28 seconds to 0.54–0.56 seconds. A separate trial with RTTs of 120 and 230 ms to the server for guests 1 and 4 had a 712 ms gap. The time before asking for help still depended on the slowest connection.
+
+### Timing the request for help on the missing connection
+
+A high ping to the host can coexist with a fast link between players. When the client already has the host's input, it can use the missing player's round trip to decide how long to allow for a repair. Give the direct connection about two round trips, up to the existing delay based on smoothed transit time. The delay still stays between 150 ms and one second. A peer with no measurement uses the original estimate. This only changes requests during a stall.
+
+Run `python3 -B tests/network/suite.py --case unequal-outage`. The two players whose link breaks have 25 ms RTT to one another and 210 and 180 ms to the server. Two more guests each have 70 ms RTT. With 180 warmup steps and 720 measured steps, seeds 7, 19, 23 and 83, the longest gaps on the five machines went from 654–702 to 401–428 ms. The maximum gap and the largest total time lost to hitches, averaged over matches, were 682 → 412 ms and 803 → 496 ms respectively. With SDL input the updated matches had 395–419 ms maximum gaps in movement, and 489 of 512 presses showed a walking start. All 1,040 measured commands executed on each machine. The movement check excluded 17 presses because the character was already moving, four because another key arrived first and two because the first visible motion was in the opposite direction.
+
+In a separate recording at seed 23, a 691 ms gap included one 28 ms step, about 450 ms before asking for help and 213 ms before continuing. The latest link sample to the missing player was 26 ms. The same test with the change took 408 ms, with 170 ms before the request and 210 ms after it. Use [the recording tool](#reading-a-recording) to see these requests during play.
+
+These additional tests used `--timing-log` and the same four seeds. Each value is the average of the worst player's result in milliseconds. Input measures P95 to local or remote execution. The rows marked mixed use the pings and loss rates in [the group replay test](#when-other-players-also-ask-for-help). Upload limits are 512 kbit/s with eight guests, 256 with five and 192 with four. The two-guest test used unlimited uploads. For that row set the RTT and jitter in ms on Host–Client, Host–Client2 and Client–Client2 to 70 ±7, 210 ±20 and 50 ±6 respectively. For the four-guest upload test use 150 ±15 on each server link to the affected pair and 25 ±3 between them. The jitter applies in each direction.
+
+| Connections | Longest step | Extra time in hitches | P95 local input | P95 remote input |
+| --- | ---: | ---: | ---: | ---: |
+| 8 guests, 210 and 180 ms to the host, 25 ms between players | 723 → 415 | 821 → 526 | 266 → 282 | 284 → 278 |
+| 8 guests, mixed delays and loss | 710 → 465 | 1114 → 832 | 281 → 297 | 335 → 345 |
+| 5 guests, mixed delays and loss | 708 → 475 | 1034 → 842 | 294 → 295 | 325 → 311 |
+| 4 guests, 150 ms to the host, 25 ms between players | 563 → 371 | 617 → 426 | 226 → 211 | 237 → 237 |
+| 2 guests, 70 and 210 ms to the host, 50 ms between players | 412 → 416 | 475 → 473 | 269 → 256 | 212 → 217 |
+
+The longest pause fell in all 16 group comparisons. During help the players can still pause again when the host runs out of their inputs. P95 local input rose by 16 ms in both eight-guest setups. In the mixed case at seed 19, startup losses had already triggered copies on every server connection. When everyone requested help the host dropped 117 packets from its upload queue. None of the other 39 matches had server queue drops during recovery. In the two-guest setup an uneven path can leave one of the players at the 150 ms minimum already. The new wait made little difference there.
 
 ### Connecting guests with different pings
 
@@ -745,6 +765,8 @@ python3 -B tests/network/suite.py --case server-outage --case group-outage \
 The second command runs four optional recovery tests. The two outages interrupt an established guest link for four seconds with a separate server or four players including the host. Allow up to 750 ms for the longest gap, 50 ms at P99 and eight hitches per peer. The exits lose a final input between two guests or the first goodbye from one of three guests. The suite reports the longest step during departure separately and fails above one second.
 
 Use `python3 -B tests/network/suite.py --case two-outages` to break two separate connections. Guests 1 and 2 lose contact at tick 196 (control 197 in the report). Guests 3 and 4 lose contact three turns later. Each break lasts four seconds. The host can still talk to all four. The test checks both pairs before and after each break, and applies the same 750 ms gap limit on all five processes.
+
+The optional [unequal-outage test](#timing-the-request-for-help-on-the-missing-connection) uses four guests and a separate host. It checks that losing a short connection between two players costs at most 550 ms per step, even with 210 ms RTT to the host.
 
 Run `python3 -B tests/network/suite.py --case server-upload --case group-upload` to repeat the link interruption with limited upload capacity. Both use a separate host. The suite limits each sender to 128 kbit/s with two guests or 512 kbit/s with four guests and allows 100 ms of queuing. In addition to the pacing checks it requires zero upload drops. Traffic lost on the deliberately broken link is expected.
 

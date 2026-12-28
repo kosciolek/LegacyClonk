@@ -154,6 +154,14 @@ int main()
 	assert(!assist.CanRequest(wrap, 399, 100));
 	assert(assist.CanRequest(wrap, 400, 100));
 	assert(assist.CanRequest(wrap, 1000, 900));
+	// The host and the other peers already delivered. A short
+	// direct path should get two of its own round trips to recover.
+	assert(!assist.CanRequest(wrap, 149, 100, -1, 25));
+	assert(assist.CanRequest(wrap, 150, 100, -1, 25));
+	assert(!assist.CanRequest(wrap, 169, 100, -1, 85));
+	assert(assist.CanRequest(wrap, 170, 100, -1, 85));
+	assert(!assist.CanRequest(wrap, 399, 100, -1, -1));
+	assert(assist.CanRequest(wrap, 400, 100, -1, 900));
 	assert(!assist.ShouldRenew(wrap));
 	assist.Start(wrap);
 	assert(!assist.CanRequest(wrap + 999, 1100, 35));

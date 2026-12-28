@@ -99,6 +99,17 @@ class SuiteTests(unittest.TestCase):
             self.assertIn("--max-recovery-drops 0", " ".join(args))
             self.assertNotIn("--max-queue-drops", args)
 
+    def test_outage_between_nearby_guests_with_a_distant_server(self):
+        self.assertNotIn("unequal-outage", suite.select_cases(None))
+        for sweep in (False, True):
+            args = suite.arguments("unequal-outage", 19, sweep)
+            self.assertIn("--server --players 4 --profile peer-outage", " ".join(args))
+            self.assertIn("--route Client Client2 25 3 0", " ".join(args))
+            self.assertEqual(args[args.index("--max-gap-ms") + 1], "550")
+            self.assertEqual(args[args.index("--warmup") + 1], "180")
+            if sweep:
+                self.assertEqual(args[args.index("--max-motion-gap-ms") + 1], "550")
+
     def test_two_outages_require_four_guests_with_direct_routes(self):
         for args in (["--players", "4"], ["--server", "--players", "3"], ["--players", "5", "--via-host"]):
             with self.subTest(args=args), patch("sys.stderr"), \
