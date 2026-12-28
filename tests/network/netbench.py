@@ -296,12 +296,13 @@ class Trace:
     requested_fragments: int = 0
     input_samples: list = dataclasses.field(default_factory=list)
     tcp_controls: list = dataclasses.field(default_factory=list)
+    assisted: Optional[set] = None
 
 
 def read_trace(text):
     trace = Trace([], [], [])
     lengths = dict(tick=len(Tick._fields), input=4, key=4, exec=4, settings=3, deadline=4, present=4,
-                   state=6, repair=1, sample=3, tcp=1)
+                   state=6, repair=1, sample=3, tcp=1, relay=2)
     for line in text.splitlines():
         if "FATAL ERROR" in line or "Synchronization loss" in line:
             raise ValueError(line)
@@ -332,6 +333,11 @@ def read_trace(text):
             trace.input_samples.append(values)
         elif event == "tcp":
             trace.tcp_controls.append(values[0])
+        elif event == "relay":
+            if trace.assisted is None:
+                trace.assisted = set()
+            if values[1]:
+                trace.assisted.add(values[0])
     return trace
 
 
@@ -399,6 +405,7 @@ class Sample:
     input_draw_ms: Optional[float] = None
     input_full_draw_ms: Optional[float] = None
     sample_ms: Optional[float] = None
+    assisted: Optional[int] = None
 
 
 def summarize(trace, first, last, timeline=None):
@@ -439,6 +446,9 @@ def summarize(trace, first, last, timeline=None):
             samples[frame].resume_ms = resume if offset > 0 else None
             samples[frame].transit_ms = transit if transit >= 0 else None
     deferred_inputs = 0
+    if trace.assisted is not None:
+        for frame, sample in samples.items():
+            sample.assisted = int(frame in trace.assisted)
     for frame, delay, captured in trace.input_samples:
         if first <= frame < last:
             samples[frame].sample_ms = delay / 1000
@@ -489,6 +499,7 @@ def summarize(trace, first, last, timeline=None):
         wait_retries=sum(waits.values()), inputs=len(delays),
         deferred_sends=sum(s.sample_ms is not None for s in samples.values()),
         deferred_inputs=deferred_inputs,
+        assisted_steps=sum(s.assisted for s in samples.values()) if trace.assisted is not None else None,
         tcp_controls=sum(frames[0].control <= tick < frames[-1].control for tick in trace.tcp_controls),
         requested_fragments=trace.requested_fragments,
         late_controls=len(late), resume_p95_ms=percentile(late, .95),

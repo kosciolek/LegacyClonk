@@ -725,6 +725,8 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 			}
 			LogNTr("Current control routes, {} direct UDP, {} direct TCP, {} via host, {} pending",
 				udp, tcp, forwarded, pending);
+			if (stats.assisted)
+				LogNTr("The host supplied missing direct controls on {} of the last {} steps.", stats.assisted, stats.steps);
 			return true;
 		}
 		return Game.ToggleChart();

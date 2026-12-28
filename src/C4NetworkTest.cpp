@@ -121,9 +121,12 @@ namespace C4NetworkTest
 		}
 	}
 
-	void OnReady(std::uint32_t ready, std::int32_t expected, int transit)
+	void OnReady(std::uint32_t ready, std::int32_t expected, int transit, bool assisted)
 	{
 		if (expected == -1) return;
+		// Record availability once, then only actual uses. An older
+		// trace cannot tell us whether the host supplied missing turns.
+		if (!Game.FrameCounter || assisted) std::printf("NET,relay,%d,%d\n", Game.FrameCounter, assisted);
 		const auto offset = static_cast<std::int32_t>(ready - expected);
 		const auto resume = offset > 0 ? static_cast<std::uint32_t>(timeGetTime() - ready) : 0;
 		std::printf("NET,deadline,%d,%d,%u,%d\n", Game.FrameCounter, offset, resume, transit);

@@ -16,7 +16,7 @@ namespace C4NetworkTest
 
 	void BeginTick();
 	void EndTick(bool drawn);
-	void OnReady(std::uint32_t ready, std::int32_t expected, int transit);
+	void OnReady(std::uint32_t ready, std::int32_t expected, int transit, bool assisted);
 	void OnInputSample(bool captured);
 	void OnControl(int player, int command);
 	void OnTcpControl(int tick);

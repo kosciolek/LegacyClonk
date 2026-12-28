@@ -535,7 +535,7 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	C4ControlPaths paths;
 	const auto now = timeGetTime();
 	const bool assisted = hostRelay.Active(now);
-	bool renew = false;
+	bool usedRelay = false, renew = false;
 	const bool centralClient = eMode != CNM_Decentral && !fHost;
 	bool hasRemote = centralClient;
 	for (auto client = pClients; client; client = client->pNext)
@@ -553,6 +553,7 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 			paths.Add(remote->getMsgConn()->getPingTime());
 			if (assisted && !ctrl && id != C4ClientIDHost)
 			{
+				usedRelay = true;
 				paths.tunneled = true;
 				// A direct packet can trail the host's copy by a step.
 				// Only renew if the peer is still several ticks behind.
@@ -585,7 +586,8 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	const int transit = paths.Transit(centralClient);
 	timing.Update(transit, ready, late,
 		Application.iGameTickDelay, pParent->ControlRate, iTargetFPS == DefaultTargetFPS ? 0 : iTargetFPS);
-	if (C4NetworkTest::RelayPort) C4NetworkTest::OnReady(ready, iWaitStart, transit);
+	if (usedRelay && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Assist();
+	if (C4NetworkTest::RelayPort) C4NetworkTest::OnReady(ready, iWaitStart, transit, usedRelay);
 }
 
 void C4GameControlNetwork::HandlePacket(char cStatus, const C4PacketBase *pPacket, C4Network2IOConnection *pConn)

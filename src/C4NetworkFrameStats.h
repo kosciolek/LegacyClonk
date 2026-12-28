@@ -18,13 +18,14 @@ class C4NetworkFrameStats
 public:
 	struct Summary
 	{
-		unsigned steps{}, waits{}, hitches{}, hitchesWithWait{};
+		unsigned steps{}, waits{}, hitches{}, hitchesWithWait{}, assisted{};
 		std::uint32_t p99Ms{}, maxMs{};
 		std::uint64_t hitchExcessMs{};
 		double stepsPerSecond{}, drawsPerSecond{};
 	};
 
 	void Wait() { pending.waited = true; }
+	void Assist() { pending.assisted = true; }
 	void Draw() { ++pending.draws; }
 
 	void Advance(std::uint32_t now)
@@ -55,6 +56,7 @@ public:
 			total += step.gap;
 			draws += step.draws;
 			result.waits += step.waited;
+			result.assisted += step.assisted;
 			if (2ull * step.gap > 3ull * frameMs)
 			{
 				++result.hitches;
@@ -80,7 +82,7 @@ private:
 	{
 		std::uint32_t gap{};
 		unsigned draws{};
-		bool waited{};
+		bool waited{}, assisted{};
 	};
 	std::array<Step, Capacity> history{};
 	Step pending;

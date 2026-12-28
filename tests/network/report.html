@@ -89,10 +89,11 @@ function table(id, headings, rows) {
         row("td", ["<span style='color:" + colors[i] + "'>● &nbsp;" + roles[i] + "</span>", ...r])).join("");
 }
 const sampling = Object.values(run.peers).some(s => s.deferred_sends);
+const assisted = Object.values(run.peers).some(s => s.assisted_steps);
 table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches (>" + hitch + " ms)","With wait","Hitch excess (ms)","Steps with waits","P95 input (ms)",
-    ...(sampling ? ["Deferred sends","With input"] : [])],
+    ...(assisted ? ["Host-assisted steps"] : []), ...(sampling ? ["Deferred sends","With input"] : [])],
     Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.hitches_with_wait,s.hitch_excess_ms,s.waits,s.input_p95_ms,
-        ...(sampling ? [s.deferred_sends,s.deferred_inputs] : [])]));
+        ...(assisted ? [s.assisted_steps] : []), ...(sampling ? [s.deferred_sends,s.deferred_inputs] : [])]));
 const motion = Object.values(run.peers).some(s => s.motion_fps != null);
 if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (ms)","P95 full draw (ms)",
     ...(motion ? ["Moving draws/s","P95 travel (px)"] : [])],
@@ -109,6 +110,7 @@ const plots = [
     ["input_ms","Local input delay","Time to execute each press and release (ms)"],
     ["sample_ms","Extra input time","Elapsed time from tick start until a deferred packet was sent (ms)"],
     ["lead","Input lead","Simulation frames sent ahead"],
+    ...(assisted ? [["assisted","Host assistance","1 when a host replay supplied a missing direct control"]] : []),
     ["ready_ms","Control readiness","Time relative to the deadline (ms)",0],
     ["work_ms","Simulation and drawing","Time spent in each successful update (ms)"],
     ["longest_present_ms","Presentation gap","Longest interval between completed draws in this step (ms)",hitch],
@@ -121,11 +123,13 @@ function inspect(index) {
     el("seek").value = current;
     el("frame").textContent = "Frame " + series[0].frame[current];
     table("detail", ["Gap (ms)","Input (ms)","Lead","Retries","Ready (ms)","Resume (ms)","Work (ms)",
+        ...(assisted ? ["Host assistance"] : []),
         ...(sampling ? ["Sample (ms)"] : []),
         ...(run.render ? ["First draw (ms)","Full draw (ms)","Blended"] : []), ...(motion ? ["Travel (px)"] : [])],
         series.map(s => {
             const t = Object.fromEntries(Object.entries(s).map(([key,values]) => [key, values[current]]));
             return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
+            ...(assisted ? [t.assisted == null ? "—" : t.assisted ? "Yes" : "No"] : []),
             ...(sampling ? [fmt(t.sample_ms)] : []),
             ...(run.render ? [fmt(t.input_draw_ms),fmt(t.input_full_draw_ms),t.interpolated_objects] : []),
             ...(motion ? [t.max_motion_px] : [])];}));
@@ -175,7 +179,7 @@ function render() {
             let path = "";
             for (const i of plotIndices(s, width - 53)) {
                 if (key === "input_ms" || key === "sample_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
-                else path += (path ? (key === "lead" ? "H"+x(i)+"V" : "L"+x(i)+" ") : "M"+x(i)+" ") + y(s[i]);
+                else path += (path ? (key === "lead" || key === "assisted" ? "H"+x(i)+"V" : "L"+x(i)+" ") : "M"+x(i)+" ") + y(s[i]);
             }
             if (path) html += '<path d="'+path+'" stroke="'+colors[j]+'" fill="none" stroke-width="1.6" opacity=".8"/>';
         });

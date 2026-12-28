@@ -681,13 +681,28 @@ NET,present,56500,3,0,0
         with self.assertRaisesRegex(ValueError, "diverged"):
             netbench.check_peers([data, data, other], 1, 1)
 
+    def test_old_traces_do_not_claim_to_have_measured_host_assistance(self):
+        ticks = """NET,tick,0,100,1,1,2,1,1,2,7,9,10,1
+NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+"""
+        timeline = []
+        old = netbench.summarize(netbench.read_trace(ticks), 1, 2, timeline)
+        self.assertIsNone(old["assisted_steps"])
+        self.assertIsNone(timeline[0].assisted)
+        current = netbench.summarize(netbench.read_trace("NET,relay,0,0\n" + ticks), 1, 2)
+        self.assertEqual(current["assisted_steps"], 0)
+
     def test_deadlines_and_actual_settings(self):
         data = netbench.read_trace("""NET,settings,1,0,28
+NET,relay,0,0
+NET,relay,1,0
 NET,tick,0,100,1,1,2,1,1,2,7,9,10,1
 NET,deadline,1,-17,0,35
 NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+NET,relay,2,1
 NET,deadline,2,8,2,35
 NET,tick,66000,67000,3,3,2,1,1,2,7,9,10,1
+NET,relay,3,1
 """)
         self.assertEqual(data.settings, (1, 0, 28))
         timeline = []
@@ -696,6 +711,8 @@ NET,tick,66000,67000,3,3,2,1,1,2,7,9,10,1
         self.assertEqual(stats["resume_p95_ms"], 2)
         self.assertEqual(timeline[0].ready_ms, -17)
         self.assertEqual(timeline[1].ready_ms, 8)
+        self.assertEqual(stats["assisted_steps"], 1)
+        self.assertEqual([row.assisted for row in timeline], [0, 1])
         self.assertEqual(timeline[1].gap_ms, 38)
         self.assertEqual(timeline[1].work_ms, 1)
         self.assertEqual(timeline[0].draw_gap_ms, 28.9)
