@@ -22,7 +22,7 @@ th:not(:first-child){white-space:normal;text-wrap:balance;line-height:1.3;vertic
 th:first-child,td:first-child{text-align:left;font-weight:650} tr:last-child td{border-bottom:0}
 .controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px}
 input{min-width:120px;flex:1;accent-color:#057368}
-button{color:#154c44;border:1px solid #cadaD6;background:#f4faf7;font:inherit;font-size:13px;border-radius:6px;padding:6px 12px;cursor:pointer}
+button,select{color:#154c44;border:1px solid #cadaD6;background:#f4faf7;font:inherit;font-size:13px;border-radius:6px;padding:6px 12px;cursor:pointer}
 button:hover{background:#e2f1e9} button:disabled{opacity:.5;cursor:default}
 #frame{min-width:100px;font-weight:650}
 .plot{padding:14px 16px 6px;border-top:1px solid #e8eee8}
@@ -39,6 +39,7 @@ footer{padding-bottom:24px} #info{overflow-wrap:anywhere}
 <p id="traffic"></p>
 <section>
 <div class="controls">
+<select id="focus" aria-label="Peer to inspect"><option value="">All peers</option></select>
 <label id="frame" for="seek"></label>
 <input id="seek" type="range" min="0" step="1">
 <button id="worst">Longest step</button><button id="next">Next hitch</button>
@@ -90,10 +91,11 @@ el("traffic").textContent = comparing
         run.repeated_data + " repeated", run.stale_requests + " stale requests",
         (run.udp_payload_bytes / 1024).toFixed(1) + " KiB payload",
         run.departure_gap_ms ? "Max departure gap " + run.departure_gap_ms + " ms" : ""].filter(Boolean).join("   ·   ");
-function table(id, headings, rows) {
+const all = roles.map((_,i) => i);
+function table(id, headings, rows, indices = all) {
     const row = (tag, values) => "<tr>" + values.map(v => "<" + tag + ">" + (v ?? "—") + "</" + tag + ">").join("") + "</tr>";
     el(id).innerHTML = row("th", ["Peer", ...headings]) + rows.map((r,i) =>
-        row("td", ["<span style='color:" + colors[i] + "'>● &nbsp;" + roles[i] + "</span>", ...r])).join("");
+        row("td", ["<span style='color:" + colors[indices[i]] + "'>● &nbsp;" + roles[indices[i]] + "</span>", ...r])).join("");
 }
 const sampling = Object.values(run.peers).some(s => s.deferred_sends);
 const assisted = Object.values(run.peers).some(s => s.assisted_steps);
@@ -112,9 +114,7 @@ if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (
 if (run.uplink) table("upload", ["Sent with headers (KiB)", "P95 queue (ms)", "Max queue (ms)", "Queue drops"],
     roles.map(name => { const q = run.uploads[name]; return [
         (q.wire_bytes / 1024).toFixed(1), q.p95_wait_ms, q.max_wait_ms, q.dropped]; }));
-const gaps = series[0].gap_ms.map((_,i) => Math.max(...series.map(s => s.gap_ms[i])));
-const worst = gaps.reduce((a,v,i) => v > gaps[a] ? i : a,0);
-const hitches = gaps.flatMap((v,i) => v > hitch ? [i] : []);
+let visible = all;
 const plots = [
     ["gap_ms","Simulation gap","Hitches exceed " + hitch + " ms",hitch],
     ["input_ms","Local input delay","Time to execute each press and release (ms)"],
@@ -129,7 +129,7 @@ const plots = [
     ["max_motion_px","Object motion","Largest change in a visible object's X or Y between draws, excluding camera movement (px)"]
 ];
 const fmt = value => value == null ? null : Number(value.toFixed(2));
-let current = worst, first = 0, shown = size;
+let current, first = 0, shown = size;
 function center(index) {
     first = Math.max(0, Math.min(size - shown, index - Math.floor(shown / 2)));
 }
@@ -147,14 +147,15 @@ function inspect(index) {
         ...(sampling ? ["Sample (ms)"] : []),
         ...(walking ? ["First pixel (ms)"] : []),
         ...(run.render ? ["First draw (ms)","Full draw (ms)","Blended"] : []), ...(motion ? ["Travel (px)","Motion gap (ms)"] : [])],
-        series.map(s => {
+        visible.map(i => {
+            const s = series[i];
             const t = Object.fromEntries(Object.entries(s).map(([key,values]) => [key, values[current]]));
             return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
             ...(assisted ? [t.assisted == null ? "—" : t.assisted ? "Yes" : "No"] : []),
             ...(sampling ? [fmt(t.sample_ms)] : []),
             ...(walking ? [fmt(t.input_move_ms)] : []),
             ...(run.render ? [fmt(t.input_draw_ms),fmt(t.input_full_draw_ms),t.interpolated_objects] : []),
-            ...(motion ? [t.max_motion_px,fmt(t.motion_gap_ms)] : [])];}));
+            ...(motion ? [t.max_motion_px,fmt(t.motion_gap_ms)] : [])];}), visible);
     document.querySelectorAll(".cursor").forEach(line => {
         const x = 45 + (current - first) * (line.ownerSVGElement.viewBox.baseVal.width - 53) / (shown - 1);
         line.setAttribute("x1",x); line.setAttribute("x2",x);
@@ -181,7 +182,7 @@ function* plotIndices(values, pixels) {
 function render() {
     el("plots").replaceChildren();
     for (const [key,label,note,limit] of plots) {
-        const values = series.map(s => shown === size ? s[key] : s[key].slice(first, first + shown));
+        const values = visible.map(i => shown === size ? series[i][key] : series[i][key].slice(first, first + shown));
         if (!values.some(s => s.some(v => v != null))) continue;
         const div = document.createElement("div");
         div.className = "plot";
@@ -197,7 +198,8 @@ function render() {
         let html = "";
         for (const n of [lo,hi]) html += '<text x="35" text-anchor="end" y="'+(y(n)+4)+'">'+n+'</text><path d="M45 '+y(n)+'H'+(width-8)+'" stroke="#dbe4e0"/>';
         if (limit != null) html += '<path stroke="#b36150" stroke-dasharray="4 4" d="M45 '+y(limit)+'H'+(width-8)+'"/>';
-        values.forEach((s,j) => {
+        values.forEach((s,index) => {
+            const j = visible[index];
             let path = "";
             for (const i of plotIndices(s, width - 53)) {
                 if (key === "input_ms" || key === "sample_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
@@ -220,12 +222,26 @@ function render() {
 }
 el("seek").max = size - 1;
 el("seek").oninput = event => inspect(+event.target.value);
-el("worst").onclick = () => inspect(worst);
-if (Object.values(run.peers).some(s => s.motion_gap_max_ms != null)) {
-    const changes = gaps.map((_,i) => Math.max(...series.map(s => s.motion_gap_ms[i] ?? 0)));
-    const longest = changes.reduce((a,v,i) => v > changes[a] ? i : a,0);
-    el("still").hidden = false;
-    el("still").onclick = () => inspect(longest);
+for (let i=0; i<peers; i++)
+    el("focus").add(new Option(roles[i].replace(/^Before /,""), i));
+function choosePeer() {
+    // Keep both builds in view and preserve the inspected frame.
+    const choice = el("focus").value;
+    visible = choice === "" ? all : all.filter(i => i % peers === +choice);
+    const maxAt = key => series[0].frame.map((_,i) => Math.max(...visible.map(j => series[j][key][i] ?? 0)));
+    const longest = values => values.reduce((a,v,i) => v > values[a] ? i : a,0);
+    const gaps = maxAt("gap_ms"), worst = longest(gaps);
+    const hitches = gaps.flatMap((v,i) => v > hitch ? [i] : []);
+    el("worst").onclick = () => inspect(worst);
+    el("next").disabled = !hitches.length;
+    el("next").onclick = () => inspect(hitches.find(i => i > current) ?? hitches[0]);
+    el("still").hidden = !visible.some(i => run.peers[roles[i]].motion_gap_max_ms != null);
+    if (!el("still").hidden) {
+        const still = longest(maxAt("motion_gap_ms"));
+        el("still").onclick = () => inspect(still);
+    }
+    current ??= worst;
+    render();
 }
 el("zoom").hidden = size <= 180;
 el("zoom").onclick = () => {
@@ -234,9 +250,8 @@ el("zoom").onclick = () => {
     center(current);
     render();
 };
-el("next").disabled = !hitches.length;
-el("next").onclick = () => inspect(hitches.find(i => i > current) ?? hitches[0]);
+el("focus").onchange = choosePeer;
 window.onresize = render;
-render();
+choosePeer();
 </script>
 </html>
