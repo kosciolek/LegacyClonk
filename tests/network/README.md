@@ -159,7 +159,7 @@ These runs measure busy forwarding links. Direct links carry fewer messages and 
 
 ### Protecting both directions after a loss
 
-The first request for a single missing fragment now activates protection in the return direction too. It must survive the 12 ms reorder window, have at most three outstanding incoming fragments and be eligible for a quick retry. Larger gaps and repeated requests cannot activate the reverse path. Both directions use the same local loss history. In a trial with separate eight-second windows, the second wave of uncovered losses raised P95 input delay on several direct connections.
+The first request for a single missing fragment can activate protection in the return direction too. It must survive the 12 ms reorder window, have at most three outstanding incoming fragments and be eligible for a quick retry. Larger gaps, repeated requests and a gap immediately after a fragmented packet cannot activate the reverse path. Both directions use the same local loss history. In a trial with separate eight-second windows, the second wave of uncovered losses raised P95 input delay on several direct connections.
 
 These are paired `--profile control-loss --scenario track --warmup 60 --frames 720` runs. The earlier build includes the byte budget and earlier acknowledgments. Each pair dropped the same number of original controls. All backups and repair requests could pass. The table shows the highest hitch count on any process and the worst P95 time from queuing to execution on a playing client. Traffic includes startup and shutdown.
 
@@ -216,7 +216,27 @@ The four-player windowed run had four hitches instead of two. Across 530 steps t
 
 In a longer local test, the two guests on a standalone server lost both directions of their direct link for 38 seconds. The longest step took 277 ms and the match stayed synchronized. A 16-second one-way interruption gave a 276 ms maximum. At 190 ms RTT with a 12-second interruption, that rose to 656 ms.
 
-Recovery can fill a slow upload. With `--server --profile peer-outage --uplink 96 100`, Track, 720 measured steps, 60 warmup steps and seed 23, the longest pause fell from 4,346 to 567 ms. The number of hitches rose from 3 to 35 and P95 queued input rose from 86 to 477 ms. The host can run out of room for extra controls and guests can flood their queues repairing old packets when the route returns. Run the same test without the outage to tell these costs apart.
+### Controlling traffic when a route comes back
+
+The host can run out of upload capacity when sending extra controls. The guests can also overwhelm their own queues as the link recovers. With many controls missing, each incoming packet could prompt another request for ten more. During one 128 kbit/s test a guest tried to send 714 kbit/s over a 100 ms interval.
+
+Following the [UDP guidance on burst mitigation](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.6), the receiver now spaces out requests for a backlog. More than 20 unicast fragments behind, it asks for up to five at once. After a full batch it allows 60 ms before requesting more. Retries for the oldest missing packet still take priority. A large batch or the packet right after a fragmented transfer can indicate a full queue. Neither starts a stream of optional copies. The sender still responds to every valid repair request.
+
+These are individual Track runs with a separate server, a four-second interruption, 720 measured steps, 60 warmup steps, seed 23 and 100 ms upload queues. Both versions use temporary replay. The first column counts all players, excluding the server. Drops count packets rejected by all upload queues, including startup. The other columns give the worst process in milliseconds.
+
+| Players | Upload per machine | Queue drops before → after | Longest step | Extra time in hitches | P95 queued input |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 96 kbit/s | 765 → 3 | 567 → 330 | 3,581 → 442 | 477 → 168 |
+| 2 | 128 kbit/s | 472 → 0 | 316 → 322 | 800 → 392 | 223 → 115 |
+| 4 | 192 kbit/s | 551 → 11 | 447 → 401 | 2,167 → 456 | 350 → 138 |
+| 4 | 256 kbit/s | 329 → 10 | 381 → 300 | 637 → 326 | 141 → 114 |
+
+All remaining queue drops occurred in warmup. With no temporary replay the 96 kbit/s test had three hitches and a 4,346 ms maximum. With replay and pacing there were eight hitches but the longest was 330 ms. Spreading out repairs can keep the host involved longer even on a fast connection. With no upload limit, requests for old packets continued for about two seconds after connectivity returned.
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --profile peer-outage \
+  --uplink 128 100 --frames 720 --warmup 60 --seed 23
+```
 
 ### Leaving a match
 

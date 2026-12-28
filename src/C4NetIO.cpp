@@ -2788,6 +2788,7 @@ bool C4NetIOUDP::Peer::Send(const C4NetIOPacket &rPacket) // (mt-safe)
 	// encapsulate packet
 	Packet *pnPacket = new Packet(rPacket.Duplicate(), iOPacketCounter);
 	iOPacketCounter += pnPacket->FragmentCnt();
+	if (pnPacket->FragmentCnt() > 1) backup.MarkBurstEnd(iOPacketCounter);
 	pnPacket->GetData().SetAddr(addr);
 	// add it to outgoing packet stack
 	if (!OPackets.AddPacket(pnPacket))
@@ -2822,11 +2823,15 @@ bool C4NetIOUDP::Peer::Check(bool fForceCheck)
 	unsigned int iStartAt = fNoReCheck ? (std::max)(iLastPacketAsked + 1, iIPacketCounter) : iIPacketCounter;
 	unsigned int iStartAtMC = fNoReCheck ? (std::max)(iLastMCPacketAsked + 1, iIMCPacketCounter) : iIMCPacketCounter;
 	// check if we have something to ask for
-	const unsigned int iMaxAskCnt = 10;
+	constexpr auto iMaxAskCnt = C4DatagramRepair::MaxAsk;
+	const auto behind = iRIPacketCounter > iIPacketCounter ? iRIPacketCounter - iIPacketCounter : 0;
+	if (!fNoReCheck) repair.Retry();
+	const auto limit = repair.Limit(now, behind);
 	unsigned int i, iAskList[iMaxAskCnt], iAskCnt = 0, iMCAskCnt = 0;
-	for (i = iStartAt; i < iRIPacketCounter && iAskCnt < iMaxAskCnt; i++)
+	for (i = iStartAt; i < iRIPacketCounter && iAskCnt < limit; i++)
 		if (!IPackets.FragmentPresent(i))
 			iLastPacketAsked = iAskList[iAskCnt++] = i;
+	repair.Sent(now, iAskCnt, behind);
 	for (i = iStartAtMC; i < iRIMCPacketCounter && iAskCnt + iMCAskCnt < iMaxAskCnt; i++)
 		if (!IMCPackets.FragmentPresent(i))
 			iLastMCPacketAsked = iAskList[iAskCnt + iMCAskCnt++] = i;
@@ -2844,7 +2849,7 @@ bool C4NetIOUDP::Peer::Check(bool fForceCheck)
 		else
 			recheckDelay = iAskCnt == 1 && !iMCAskCnt && iRIPacketCounter - iIPacketCounter <= 3
 				? QuickRecheckMs : InitialRecheckMs;
-		if (recheckDelay == QuickRecheckMs)
+		if (recheckDelay == QuickRecheckMs && repair.CanProtectReturn())
 		{
 			// A gap can be the first indication of loss on either side
 			// of the link. Protect the return path on this first request,
@@ -2926,6 +2931,7 @@ void C4NetIOUDP::Peer::OnRecv(const C4NetIOPacket &rPacket) // (mt-safe)
 		else
 		{
 			iRIPacketCounter = iIPacketCounter = pPkt->Nr;
+			repair = {};
 			ack.Sent(timeGetTime(), iIPacketCounter);
 		}
 		// clear incoming packets
@@ -3081,7 +3087,7 @@ void C4NetIOUDP::Peer::OnRecv(const C4NetIOPacket &rPacket) // (mt-safe)
 				pParent->BroadcastDirect(*pPkt2Send, nr);
 			else
 			{
-				if (pPkt2Send->FragmentCnt() == 1) backup.OnLoss(timeGetTime());
+				backup.OnRepair(timeGetTime(), nr, pPkt->AskCount, pPkt2Send->FragmentCnt());
 				SendDirect(*pPkt2Send, nr);
 			}
 		}
@@ -3289,6 +3295,7 @@ void C4NetIOUDP::Peer::CheckCompleteIPackets()
 			pParent->pCB->OnPacket(pPkt->GetData(), pParent);
 		// advance packet counter
 		iIPacketCounter = pPkt->GetNr() + pPkt->FragmentCnt();
+		repair.Delivered(pPkt->FragmentCnt());
 		// remove packet from queue
 		[[maybe_unused]] int iNr = pPkt->GetNr();
 		IPackets.DeletePacket(pPkt);

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 // Timers are armed while sending and observed by the socket scheduler.
 // Time is in wrapping milliseconds, with zero reserved for "disarmed".
@@ -34,6 +35,35 @@ public:
 
 private:
 	std::atomic<std::uint32_t> deadline{0};
+};
+
+// After a long outage, the first requests can trigger a chain of
+// replies and more requests in both directions. Keep room for live
+// controls while catching up. Do not pace isolated holes or retries.
+class C4DatagramRepair
+{
+public:
+	static constexpr unsigned MaxAsk = 10;
+
+	void Retry() { last.reset(); }
+	void Delivered(std::size_t fragments) { afterBurst = fragments > 1; }
+	bool CanProtectReturn() const { return !afterBurst; }
+
+	unsigned Limit(std::uint32_t now, std::uint32_t behind) const
+	{
+		if (behind <= 2 * MaxAsk) return MaxAsk;
+		return last && now - *last < 60 ? 0 : Batch;
+	}
+
+	void Sent(std::uint32_t now, unsigned count, std::uint32_t behind)
+	{
+		if (behind > 2 * MaxAsk && count == Batch) last = now;
+	}
+
+private:
+	static constexpr unsigned Batch = 5;
+	std::optional<std::uint32_t> last;
+	bool afterBurst{false};
 };
 
 // Only acknowledge early when repeated packets are arriving. At three
@@ -65,6 +95,16 @@ class C4DatagramBackup
 public:
 	// All mutations are under the peer's outgoing lock. Only the deadline
 	// needs to be visible to the socket scheduler without taking that lock.
+
+	// A burst of fragments can lose the small packet immediately
+	// following it. Starting continuous backups on that evidence alone
+	// can fill a slow upload. Always send the requested repairs.
+	void MarkBurstEnd(std::uint32_t next) { afterBurst = next; }
+	void OnRepair(std::uint32_t now, std::uint32_t number, unsigned requested, std::size_t fragments)
+	{
+		if (number != afterBurst && requested <= 3 && fragments == 1) OnLoss(now);
+	}
+
 	void OnLoss(std::uint32_t now)
 	{
 		// Successful copies hide loss from the sender. A request just
@@ -114,6 +154,7 @@ private:
 	static constexpr std::uint32_t BytesPerSecond = 40 * (MaxPayload + Overhead);
 	static constexpr std::uint32_t BurstMs = 75, MaxCredit = BurstMs * BytesPerSecond, Delay = 10;
 	std::uint32_t window{0}, lastLoss{0}, lastRefill{0}, credit{MaxCredit};
+	std::optional<std::uint32_t> afterBurst;
 	struct Copy { std::uint32_t number, sent; };
 	std::array<Copy, 6> queue{};
 	unsigned count{0};

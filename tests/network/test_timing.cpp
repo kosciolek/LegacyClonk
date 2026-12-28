@@ -277,6 +277,19 @@ int main()
 	// No backup traffic on clean links, for large packets, or if the
 	// receive window has fallen far behind. A ping, pong and control
 	// can all arrive in one short burst. Leave room for all three.
+	C4DatagramBackup afterBurst;
+	afterBurst.OnRepair(100, 0, 1, 1);
+	assert(afterBurst.Schedule(100, 1, 8, 2));
+	afterBurst.MarkBurstEnd(3);
+	afterBurst.OnRepair(17000, 3, 1, 1);
+	assert(!afterBurst.Schedule(17000, 4, 8, 3));
+	afterBurst.OnRepair(17100, 2, 1, 2);
+	assert(!afterBurst.Schedule(17100, 5, 8, 3));
+	afterBurst.OnRepair(17200, 30, 5, 1);
+	assert(!afterBurst.Schedule(17200, 35, 8, 6));
+	afterBurst.OnRepair(17300, 37, 1, 1);
+	assert(afterBurst.Schedule(17300, 38, 8, 3));
+
 	C4DatagramBackup backup;
 	assert(!backup.Schedule(100, 1, 24, 4));
 	backup.OnLoss(100);
@@ -377,6 +390,37 @@ int main()
 	// A relay can send more than 100 controls between heartbeats. Keep
 	// the 64-fragment safety cutoff even with one lost ACK and an RTT
 	// of 100 ms. A burst of copies must not cause an ACK storm.
+	// After a long gap, the two peers' repair requests can prompt a
+	// new batch on every incoming fragment. Bound that feedback.
+	C4DatagramRepair repair;
+	assert(repair.Limit(20, 2) == 10);
+	assert(repair.Limit(20, 200) == 5);
+	repair.Sent(20, 1, 200);
+	assert(repair.Limit(22, 200) == 5); // sparse loss
+	repair.Sent(23, 5, 200);
+	assert(repair.Limit(23, 195) == 0);
+	assert(repair.Limit(35, 185) == 0);
+	assert(repair.Limit(35, 4) == 10); // never delay a new small gap
+	assert(repair.Limit(82, 200) == 0);
+	assert(repair.Limit(83, 200) == 5);
+	repair.Sent(UINT32_MAX - 20, 5, 180);
+	assert(repair.Limit(37, 175) == 0);
+	assert(repair.Limit(39, 175) == 5);
+	repair = {};
+	assert(repair.Limit(4, 70) == 5);
+	repair.Sent(4, 5, 70);
+	assert(repair.CanProtectReturn());
+	repair.Delivered(3);
+	assert(!repair.CanProtectReturn());
+	repair.Retry();
+	assert(repair.Limit(6, 70) == 5);
+	assert(!repair.CanProtectReturn());
+	repair.Delivered(1);
+	assert(repair.CanProtectReturn());
+	repair.Delivered(2);
+	repair = {};
+	assert(repair.CanProtectReturn());
+
 	C4DatagramAck ack;
 	ack.Sent(1000, 300);
 	assert(!ack.DueOnDuplicate(1199, 350));
