@@ -33,6 +33,9 @@ HOST_FAULTS = ("recovery", "stale", "burst", "step")
 TIMED_FAULTS = (*HOST_FAULTS, "peer-outage")
 DEPARTURE_PROFILES = ("leave", "leave-input")
 GUEST_DRAIN_FRAMES = 32
+# A busy guest can have up to C4ControlTiming::MaxPreSend (15) steps
+# queued at the host. Let it reach its exit before the host shuts down.
+HOST_DRAIN_FRAMES = GUEST_DRAIN_FRAMES + 16
 # One-way delay, uniform +/- jitter (ms), probability of dropping a datagram.
 PROFILES = {
     "lan": (0, 0, 0),
@@ -671,8 +674,7 @@ PuncherAddress=""
 EnableUPnP=false
 """)
     # Run a few extra frames so inputs at the end of the sample can drain.
-    # Let the client leave first, otherwise it gets a "host left" dialog.
-    stop = args.frames + args.warmup + (40 if host else GUEST_DRAIN_FRAMES)
+    stop = args.frames + args.warmup + (HOST_DRAIN_FRAMES if host else GUEST_DRAIN_FRAMES)
     if args.profile in DEPARTURE_PROFILES and role != ROLES[args.players + int(args.server) - 1]:
         stop += 120  # let the remaining players continue after the last guest exits
     env = dict(os.environ, LC_NET_TEST=f"{relay_port},{stop}",

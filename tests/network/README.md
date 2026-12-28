@@ -473,6 +473,8 @@ python3 -B tests/network/netbench.py --scenario track --profile leave --server \
 
 The last guest leaves 32 steps after the measured window, allowing pending inputs to execute. The HTML report and `departure_gap_ms` in the summary show the longest step during this extra period. The driver fails on a gap over one second or if the remaining peers cannot complete another 60 synchronized steps with scripted input. Keep the ordinary step budgets for play before the departure.
 
+The host can run up to 16 steps longer than the last remaining guest, allowing for the maximum 15 steps of queued controls. Otherwise the host can quit while a guest still needs a repair to finish the test. This applies to regular runs too. These steps do not enter the timing sample. Total traffic counters include shutdown and can differ slightly from older tests that allowed only eight steps.
+
 To test a missing input separately from the goodbye, use two guests on a server or at least three players including the host.
 
 ```sh

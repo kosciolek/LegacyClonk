@@ -169,12 +169,20 @@ class LauncherTests(unittest.TestCase):
             netbench.launch("Client3", root, 106, 102, 107, args)
             self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "107,592")
             self.assertEqual(client.kwargs["env"]["LC_NET_TEST"], "105,712")
-            self.assertEqual(host.kwargs["env"]["LC_NET_TEST"], "103,720")
+            self.assertEqual(host.kwargs["env"]["LC_NET_TEST"], "103,728")
             out = root / "final"
             out.mkdir()
             args.profile = "leave-input"
             netbench.launch("Client", out, 104, 102, 105, args)
             self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "105,712")
+            netbench.launch("Client3", out, 106, 102, 107, args)
+            self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "107,592")
+
+            out = root / "regular"
+            out.mkdir()
+            args.profile = "wan"
+            netbench.launch("Host", out, 101, 102, 103, args)
+            self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "103,608")
             netbench.launch("Client3", out, 106, 102, 107, args)
             self.assertEqual(popen.call_args.kwargs["env"]["LC_NET_TEST"], "107,592")
 
