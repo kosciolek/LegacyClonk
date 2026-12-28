@@ -44,6 +44,7 @@ class C4DatagramRepair
 {
 public:
 	static constexpr unsigned MaxAsk = 10;
+	static constexpr unsigned SmallGap = 3;
 
 	void Retry() { last.reset(); }
 	void Delivered(std::size_t fragments) { afterBurst = fragments > 1; }
@@ -96,13 +97,22 @@ public:
 	// All mutations are under the peer's outgoing lock. Only the deadline
 	// needs to be visible to the socket scheduler without taking that lock.
 
-	// A burst of fragments can lose the small packet immediately
-	// following it. Starting continuous backups on that evidence alone
-	// can fill a slow upload. Always send the requested repairs.
-	void MarkBurstEnd(std::uint32_t next) { afterBurst = next; }
+	// A burst of fragments can also lose a control and a ping in the
+	// same queue. Remember that gap across separate repair requests.
+	// Always send the repairs, but avoid starting a stream of copies.
+	void MarkBurstEnd(std::uint32_t next)
+	{
+		afterBurst = next;
+		burstLoss = false;
+	}
 	void OnRepair(std::uint32_t now, std::uint32_t number, unsigned requested, std::size_t fragments)
 	{
-		if (number != afterBurst && requested <= 3 && fragments == 1) OnLoss(now);
+		if (afterBurst && number - *afterBurst < C4DatagramRepair::SmallGap)
+		{
+			if (number == *afterBurst || requested > 1) burstLoss = true;
+			if (burstLoss) return;
+		}
+		if (requested <= C4DatagramRepair::SmallGap && fragments == 1) OnLoss(now);
 	}
 
 	void OnLoss(std::uint32_t now)
@@ -155,6 +165,7 @@ private:
 	static constexpr std::uint32_t BurstMs = 75, MaxCredit = BurstMs * BytesPerSecond, Delay = 10;
 	std::uint32_t window{0}, lastLoss{0}, lastRefill{0}, credit{MaxCredit};
 	std::optional<std::uint32_t> afterBurst;
+	bool burstLoss{false};
 	struct Copy { std::uint32_t number, sent; };
 	std::array<Copy, 6> queue{};
 	unsigned count{0};

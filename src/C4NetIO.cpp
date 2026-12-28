@@ -2847,7 +2847,7 @@ bool C4NetIOUDP::Peer::Check(bool fForceCheck)
 		if (iNextReCheck && recheckDelay)
 			recheckDelay = std::clamp(2 * recheckDelay, InitialRecheckMs, iCheckInterval);
 		else
-			recheckDelay = iAskCnt == 1 && !iMCAskCnt && iRIPacketCounter - iIPacketCounter <= 3
+			recheckDelay = iAskCnt == 1 && !iMCAskCnt && behind <= C4DatagramRepair::SmallGap
 				? QuickRecheckMs : InitialRecheckMs;
 		if (recheckDelay == QuickRecheckMs && repair.CanProtectReturn())
 		{

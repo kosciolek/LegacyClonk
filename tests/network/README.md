@@ -220,7 +220,7 @@ In a longer local test, the two guests on a standalone server lost both directio
 
 The host can run out of upload capacity when sending extra controls. The guests can also overwhelm their own queues as the link recovers. With many controls missing, each incoming packet could prompt another request for ten more. During one 128 kbit/s test a guest tried to send 714 kbit/s over a 100 ms interval.
 
-Following the [UDP guidance on burst mitigation](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.6), the receiver now spaces out requests for a backlog. More than 20 unicast fragments behind, it asks for up to five at once. After a full batch it allows 60 ms before requesting more. Retries for the oldest missing packet still take priority. A large batch or the packet right after a fragmented transfer can indicate a full queue. Neither starts a stream of optional copies. The sender still responds to every valid repair request.
+Following the [UDP guidance on burst mitigation](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.6), the receiver now spaces out requests for a backlog. More than 20 unicast fragments behind, it asks for up to five at once. After a full batch it allows 60 ms before requesting more. Retries for the oldest missing packet still take priority. A large batch or a gap just after a fragmented transfer can indicate a full queue. Neither starts a stream of optional copies. The sender still responds to every valid repair request.
 
 These are individual Track runs with a separate server, a four-second interruption, 720 measured steps, 60 warmup steps, seed 23 and 100 ms upload queues. Both versions use temporary replay. The first column counts all players, excluding the server. Drops count packets rejected by all upload queues, including startup. The other columns give the worst process in milliseconds.
 
@@ -237,6 +237,22 @@ All remaining queue drops occurred in warmup. With no temporary replay the 96 kb
 python3 -B tests/network/netbench.py --server --scenario track --profile peer-outage \
   --uplink 128 100 --frames 720 --warmup 60 --seed 23
 ```
+
+### Avoiding a flood of copies during startup
+
+A fragmented packet can fill an upload queue. The rest of the same burst can include controls and a ping. One guest asked for a fragment, the next control and a ping together. Even when the first two packets were excluded from loss detection, the ping could still start eight seconds of copies. A later request for just the ping had the same effect. The sender now remembers loss of the first packet after the transfer or a request for multiple packets in that burst. In either case it suppresses extra copies across the first three packet numbers after the transfer, even on a retry. Each requested repair still goes out. An isolated loss of the second or third packet can still start protection. A trial that ignored all three delayed protection and raised P99 step time from 40 to 75 ms in a four-player loss test.
+
+In a targeted test the relay discarded the next three original unicast datagrams after the first 512-byte control fragment from the server to each of the first two guests. Both builds used paced repair and adjusted input timing on host takeover. These single runs used Track, seed 19, 530 measured steps and 60 warmup steps. Each sender had its own 100 ms upload queue. Queue drops exclude the additional injected losses.
+
+| Guests | Upload | Later direct outage | Queue drops before → after | Worst hitch count | Worst P95 queued input |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 2 | 64 kbit/s | None | 462 → 8 | 40 → 0 | 486 → 88 ms |
+| 2 | 96 kbit/s | 4 seconds | 427 → 2 | 33 → 6 | 529 → 153 ms |
+| 4 | 192 kbit/s | 4 seconds | 12 → 15 | 1 → 2 | 120 → 142 ms |
+
+Neither four-guest run started a stream of backups. The longest step varied from 402 to 67 ms. In the second, the host was already helping both affected guests during startup, so the first missing inputs reached them sooner. In a separate trial that help expired as the direct link failed. A guest had to ask for it again. See [remaining hitches](#remaining-hitches-and-possible-follow-up-work).
+
+For comparison, eight more runs used the usual `--profile peer-outage` without forcing the startup loss. At seeds 7, 19, 23 and 83 with the same sample and queues, two guests at 96 kbit/s saw 4–7 hitches and four guests at 192 kbit/s saw 2–3. All upload drops happened in warmup. The relay still dropped traffic between the two guests during the outage.
 
 ### Adjusting the input lead when the host takes over
 
@@ -322,6 +338,7 @@ The current stopping point favors responsive controls on typical connections. An
 | One long pause when a repair request also gets lost | Run `--profile recovery`. It drops a host control and the first request to resend it. | If the short retry is insufficient, measure time to repair per route and try an RTT-based retry deadline with a cap. Avoid multiplying requests during a sustained outage. |
 | Several losses during the same repair | One four-player loss run had a 521 ms pause when a packet, two requests and a repair were lost. Inspect repeats and requests on that link. | If this recurs, compare one extra early retry for a single small gap against congestion and packet counts before changing the backoff. |
 | A few uneven steps after a sudden route change | Run `--profile step --frames 900` and look for the input lead to rise and fall again. | Compare a short rolling percentile of late arrivals with the current jitter estimate. Include the delay after recovery in the comparison. |
+| A second pause when a direct route fails just as temporary help expires | Check whether the host was already sending full controls shortly before the outage. In one four-guest run another stall used up the time left to renew after only three missing direct inputs. | Try a shorter history of missed direct inputs near expiry. Check extra traffic under jitter before shortening the usual six-step check. |
 | Draw gaps while controls were ready early | Compare `--scenario track --sweep-keys` with and without `--no-smoothing`. Inspect work time, presentation intervals and the motion plot. | Profile rendering and display synchronization on the affected hardware. The benchmark cannot measure physical display timing. |
 | A distant player sees steady motion but still feels input lag | Run `--profile distant --scenario track --sweep-keys`. Compare key-to-execution delay with key-to-draw delay. | Prototype visual prediction for unobstructed local walking only. Cancel on contacts, digging, attachments or script-driven motion. Measure correction distances and verify state with prediction enabled on only one peer before expanding its scope. |
 

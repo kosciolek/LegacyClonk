@@ -302,8 +302,33 @@ int main()
 	assert(!afterBurst.Schedule(17100, 5, 8, 3));
 	afterBurst.OnRepair(17200, 30, 5, 1);
 	assert(!afterBurst.Schedule(17200, 35, 8, 6));
-	afterBurst.OnRepair(17300, 37, 1, 1);
-	assert(afterBurst.Schedule(17300, 38, 8, 3));
+	// One loss took a fragment and the following control and ping.
+	// A later request for just the ping belongs to the same burst.
+	afterBurst.MarkBurstEnd(45);
+	afterBurst.OnRepair(17300, 44, 3, 2);
+	afterBurst.OnRepair(17300, 45, 3, 1);
+	afterBurst.OnRepair(17300, 46, 3, 1);
+	assert(!afterBurst.Schedule(17300, 47, 8, 3));
+	afterBurst.OnRepair(17400, 46, 1, 1);
+	afterBurst.OnRepair(17400, 47, 1, 1);
+	assert(!afterBurst.Schedule(17400, 48, 8, 3));
+	afterBurst.OnRepair(17500, 48, 1, 1);
+	assert(afterBurst.Schedule(17500, 49, 8, 3));
+
+	// If the transfer and its next packet made it, an isolated
+	// control loss should start protection right away.
+	C4DatagramBackup cleanBurst;
+	cleanBurst.MarkBurstEnd(45);
+	cleanBurst.OnRepair(17300, 46, 1, 1);
+	assert(cleanBurst.Schedule(17300, 47, 8, 3));
+	C4DatagramBackup splitBurst;
+	splitBurst.MarkBurstEnd(45);
+	splitBurst.OnRepair(17300, 45, 1, 1);
+	splitBurst.OnRepair(17400, 46, 1, 1);
+	assert(!splitBurst.Schedule(17400, 47, 8, 3));
+	splitBurst.MarkBurstEnd(80);
+	splitBurst.OnRepair(17500, 82, 1, 1);
+	assert(splitBurst.Schedule(17500, 83, 8, 3));
 
 	C4DatagramBackup backup;
 	assert(!backup.Schedule(100, 1, 24, 4));
