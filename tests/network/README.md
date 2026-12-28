@@ -238,6 +238,21 @@ python3 -B tests/network/netbench.py --server --scenario track --profile peer-ou
   --uplink 128 100 --frames 720 --warmup 60 --seed 23
 ```
 
+### Adjusting the input lead when the host takes over
+
+The first request for help now tells the sender to remeasure the route. Previously a guest could keep the 43 ms estimate from its direct connection even when the path through the host took 85 ms. Several later controls would arrive late, then the scheduler could overcorrect and queue six steps of input. The first sample on the replacement route now sets the estimate, with the same two-step limit on increases as a switch from TCP to UDP. Renewals keep the existing history.
+
+These are averages of the worst result per match in `--profile peer-outage`, Track, 530 measured steps and 60 warmup steps. Both builds already had temporary replay and paced recovery. Each match interrupted the direct link once for four seconds. The usual 70 ms RTT and 7 ms jitter applied to each link.
+
+| Setup | Runs per build | Hitches before → after | P99 gap (ms) | Extra time in hitches (ms) | P95 input (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two guests, standalone | 5 | 4.4 → 2 | 37.2 → 31.7 | 314 → 267 | 131 → 113 |
+| Two guests, standalone, windowed | 3 | 4 → 2 | 35.6 → 31.4 | 305 → 270 | 128 → 132 |
+| Four players including host | 4 | 4.25 → 2 | 39.5 → 31.6 | 300 → 269 | 114 → 113 |
+| Four guests, standalone | 2 | 3 → 1.5 | 35.2 → 32.2 | 283 → 258 | 114 → 113 |
+
+Use seeds 7, 13, 19, 23 and 83 for two guests, 19, 23 and 83 for the windowed run, 7, 19, 23 and 83 for four players, and 19 and 23 for four guests. The windowed run used `--sweep-keys` and measures to the first completed draw. The other rows measure from queuing to execution. The initial pause for two guests was still around 275 ms. The change mainly removes smaller pauses that followed it. Taking the longer route into account immediately can also make a few controls wait longer in the queue.
+
 ### Leaving a match
 
 A guest sends a final message on its ordered connection and closes UDP. When both packets left less than a millisecond apart, one short interruption could lose them together. The server would wait for its 30-second ping timeout, even if the guest had closed TCP cleanly. The departing guest now notifies both connections before closing either, allowing 32 ms between the message and the UDP close. This adds no packets. A host removing a player never sleeps for this.

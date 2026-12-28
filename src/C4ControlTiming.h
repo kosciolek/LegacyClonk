@@ -120,6 +120,13 @@ public:
 		return readyAhead >= OverflowLimit && readyAhead > preSend / controlRate;
 	}
 
+	void ChangeRoute()
+	{
+		// Prime the next sample without treating the handover itself
+		// as ordinary jitter. Keep the cap on increases below.
+		cleanMs = stableMs = lastInterval = 0;
+	}
+
 	void Update(int transitMs, std::uint32_t readyAt, bool late, int frameMs, int controlRate, int targetFPS = 0)
 	{
 		const int intervalMs = frameMs * controlRate;
@@ -134,7 +141,7 @@ public:
 				preSend = std::min(preSend + 1, MaxPreSend);
 				routeCushion = true;
 			}
-			cleanMs = stableMs = lastInterval = 0;
+			ChangeRoute();
 			return;
 		}
 		// Prime immediately, then smooth over roughly two seconds of game

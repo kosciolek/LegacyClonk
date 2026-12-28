@@ -133,6 +133,21 @@ int main()
 		assert(t.PreSend() == 2);
 	}
 
+	// With the direct path down, the first host replay needs the
+	// two-leg budget. The previous 43 ms estimate left the next
+	// controls two steps short when the new path took 85 ms.
+	t = {};
+	for (int i = 0; i < 75; ++i) t.Update(43, now += 28, false, 28, 1);
+	assert(t.PreSend() == 2);
+	t.ChangeRoute();
+	t.Update(85, now += 260, true, 28, 1);
+	assert(t.AverageUs() == 85000);
+	assert(t.PreSend() == 4);
+	assert(t.InputDelayMs(28) == 0);
+	t.ChangeRoute();
+	t.Update(850, now += 28, false, 28, 1);
+	assert(t.AverageUs() == 141000); // keep the two-step cap
+
 	// A stalled first reply is also possible while loading a scenario.
 	// Quickly shed excess delay when the route has clearly recovered.
 	t = {};

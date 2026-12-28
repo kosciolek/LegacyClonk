@@ -126,7 +126,10 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 		{
 			CtrlLock.Clear();
 			if (pNetwork->Clients.SendMsgToHost(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(iTick))))
+			{
+				if (!hostRelay.Active(now)) timing.ChangeRoute();
 				hostRelay.Start(now);
+			}
 		}
 	}
 	return ready;
