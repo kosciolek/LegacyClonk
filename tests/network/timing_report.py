@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Summarize local NetworkTiming logs without game data or a running game."""
+
+import argparse
+from collections import Counter, defaultdict, deque, namedtuple
+import json
+from pathlib import Path
+
+
+ROUTES = {"u": "udp", "t": "tcp", "f": "forwarded", "p": "pending"}
+Frame = namedtuple("Frame", "period gap work draws draw_gap rate mode lead tick waited ready resume "
+                            "transit last assisted queue input_ms")
+
+
+def distribution(counts):
+    total = sum(counts.values())
+    result = {"samples": total, "p50": None, "p95": None, "p99": None, "max": max(counts, default=None)}
+    seen = 0
+    for value in sorted(counts):
+        seen += counts[value]
+        for p in (50, 95, 99):
+            if result[f"p{p}"] is None and 100 * seen >= total * p:
+                result[f"p{p}"] = value
+    return result
+
+
+class Link:
+    def __init__(self):
+        self.routes = Counter()
+        self.ping = Counter()
+        self.requests = self.in_rate = self.out_rate = -1
+
+    def add(self, route, ping, requests, incoming, outgoing):
+        self.routes[route] += 1
+        if ping >= 0:
+            self.ping[ping] += 1
+        self.requests = max(self.requests, requests)
+        self.in_rate = max(self.in_rate, incoming)
+        self.out_rate = max(self.out_rate, outgoing)
+
+    def report(self, peer):
+        return dict(peer=peer, routes=self.routes, ping_ms=distribution(self.ping),
+                    max_requests=self.requests if self.requests >= 0 else None,
+                    max_in_bytes_s=self.in_rate if self.in_rate >= 0 else None,
+                    max_out_bytes_s=self.out_rate if self.out_rate >= 0 else None)
+
+
+class Session:
+    def __init__(self, top):
+        self.top = top
+        self.steps = self.missing = self.waits = self.assisted = 0
+        self.hitches = self.with_wait = self.extra = self.overruns = self.pending = 0
+        self.last_frame = self.work = None
+        self.recent = deque(maxlen=500)
+        self.worst = []
+        self.marks = []
+        self.links = defaultdict(Link)
+        self.hist = {k: Counter() for k in ("gap_ms", "work_ms", "draw_gap_ms", "input_ms",
+                                           "queue_ms", "lead_frames", "late_ms", "resume_ms")}
+
+    def add_frame(self, ms, frame, row):
+        previous_work = None
+        if self.last_frame is not None and row.gap >= 0:
+            self.missing += max(0, frame - self.last_frame - 1)
+            if frame == self.last_frame + 1:
+                previous_work = self.work
+        self.last_frame, self.work = frame, row.work
+        self.steps += 1
+        self.waits += row.waited
+        self.assisted += row.assisted
+        self.hist["lead_frames"][row.lead] += 1
+        self.hist["work_ms"][row.work] += 1
+        if row.draw_gap > 0:
+            self.hist["draw_gap_ms"][row.draw_gap] += 1
+        if row.input_ms >= 0:
+            self.hist["input_ms"][row.input_ms] += 1
+            self.hist["queue_ms"][row.queue] += 1
+        if row.tick >= 0 and row.ready > 0:
+            self.hist["late_ms"][row.ready] += 1
+            self.hist["resume_ms"][row.resume] += 1
+        if row.gap < 0:
+            self.recent.clear()
+            return
+        self.hist["gap_ms"][row.gap] += 1
+        if row.gap * 2 > row.period * 3:
+            self.hitches += 1
+            self.with_wait += row.waited
+            self.extra += row.gap - row.period
+        self.recent.append((ms, frame, row.gap))
+        if len(self.worst) < self.top or row.gap > self.worst[-1]["gap_ms"]:
+            self.worst.append(dict(frame=frame, elapsed_ms=ms, gap_ms=row.gap, waited=bool(row.waited),
+                                   ready_ms=row.ready if row.tick >= 0 else None, resume_ms=row.resume,
+                                   previous_work_ms=previous_work, work_ms=row.work, draw_gap_ms=row.draw_gap,
+                                   last_peer=row.last, assisted=bool(row.assisted), transit_ms=row.transit,
+                                   lead=row.lead, mode=row.mode, rate=row.rate, period_ms=row.period))
+            self.worst.sort(key=lambda r: -r["gap_ms"])
+            del self.worst[self.top:]
+
+    def add(self, tag, ms, frame, data):
+        if tag == "F1":
+            self.add_frame(ms, frame, Frame(*data))
+        elif tag == "L1":
+            self.links[data[0]].add(*data[1:])
+        elif tag == "P1":
+            running, waiting, age, lost = data
+            self.overruns = max(self.overruns, lost)
+            if running and waiting:
+                self.pending = max(self.pending, age)
+        elif tag == "M1":
+            # A user will generally mark a pause just after noticing it.
+            recent = ((gap, f) for t, f, gap in self.recent if 0 <= ms - t <= 10_000)
+            gap, worst = max(recent, default=(None, None))
+            self.marks.append(dict(frame=frame, elapsed_ms=ms, worst_frame=worst, gap_ms=gap))
+
+    def report(self, session, peer):
+        return dict(session=session, peer=peer, steps=self.steps, intervals=sum(self.hist["gap_ms"].values()),
+                    missing_frames=self.missing, waits=self.waits, assisted=self.assisted,
+                    hitches=self.hitches, with_wait=self.with_wait, extra_ms=self.extra,
+                    longest_pending_ms=self.pending, overruns=self.overruns, marks=self.marks,
+                    links=[link.report(i) for i, link in sorted(self.links.items())], worst=self.worst,
+                    **{key: distribution(hist) for key, hist in self.hist.items()})
+
+
+def files(paths):
+    # A folder includes the whole rotation. Explicit files select just those files.
+    found = {}
+    for path in paths:
+        candidates = ([path / f"NetworkTiming.{i}.log" for i in range(4, 0, -1)] + [path / "NetworkTiming.log"]
+                      if path.is_dir() else [path])
+        matches = [file for file in candidates if file.is_file()]
+        if not matches:
+            raise ValueError(f"No timing log found at {path}")
+        for file in matches:
+            found[file.resolve()] = None
+    return found
+
+
+def read(paths, first=0, last=None, top=5):
+    logs = files(paths)
+    if not logs or top < 1:
+        raise ValueError("Supply at least one timing log and a positive --top")
+    sessions = {}
+    skipped = 0
+    for path in logs:
+        with path.open("rb") as stream:
+            for raw in stream:
+                # A crash can leave a partial row. Never echo unknown content.
+                try:
+                    tag, *parts = raw.decode("ascii").strip().split(",")
+                    if len(parts) != {"F1": 21, "L1": 10, "P1": 8, "M1": 4}[tag]:
+                        raise ValueError
+                    if tag == "L1":
+                        route = ROUTES[parts[5]]
+                        parts[5] = "0"
+                    session, peer, ms, frame, *data = map(int, parts)
+                    if tag == "L1":
+                        data[1] = route
+                except (KeyError, UnicodeError, ValueError):
+                    skipped += 1
+                    continue
+                if frame < first or (last is not None and frame > last):
+                    continue
+                key = session, peer
+                if key not in sessions:
+                    sessions[key] = Session(top)
+                sessions[key].add(tag, ms, frame, data)
+    if not sessions:
+        raise ValueError("No network timing records in the selected range")
+    return dict(files=len(logs), skipped_rows=skipped, sessions=[s.report(*k) for k, s in sessions.items()])
+
+
+def describe(result):
+    def duration(ms):
+        return f"{ms} ms" if ms is not None else "n/a"
+
+    print(f"{result['files']} files, {result['skipped_rows']} skipped rows")
+    for s in result["sessions"]:
+        print(f"Peer {s['peer']}, session {s['session']}, {s['steps']} steps, "
+              f"{s['missing_frames']} missing, {s['overruns']} log overruns")
+        print(f"  {s['hitches']} hitches, {s['with_wait']} with a wait, {s['extra_ms']} ms extra, "
+              f"{s['assisted']} assisted steps, longest pending sample {s['longest_pending_ms']} ms")
+        for key in ("gap_ms", "input_ms", "queue_ms", "draw_gap_ms", "work_ms", "late_ms", "resume_ms", "lead_frames"):
+            dist = s[key]
+            if dist["samples"]:
+                print(f"  {key:14s} P50 {dist['p50']}  P95 {dist['p95']}  P99 {dist['p99']}  max {dist['max']}")
+        for link in s["links"]:
+            routes = ", ".join(f"{route} x {count}" for route, count in link["routes"].items())
+            requests = link["max_requests"]
+            print(f"  To peer {link['peer']}  {routes}, ping P95 {duration(link['ping_ms']['p95'])}, "
+                  f"peak requested fragments {requests if requests is not None else 'n/a'}")
+        for mark in s["marks"]:
+            print(f"  Mark at frame {mark['frame']}, longest recent gap {duration(mark['gap_ms'])}"
+                  + (f" at frame {mark['worst_frame']}" if mark["worst_frame"] is not None else ""))
+        for row in s["worst"]:
+            print(f"  Frame {row['frame']}  gap {row['gap_ms']} ms, waited {row['waited']}, "
+                  f"ready {duration(row['ready_ms'])}, last peer {row['last_peer']}, "
+                  f"previous work {duration(row['previous_work_ms'])}, assisted {row['assisted']}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", type=Path, nargs="+", help="profile folders or individual log files, oldest first")
+    parser.add_argument("--first", type=int, default=0, help="first resulting frame to include")
+    parser.add_argument("--last", type=int, help="last resulting frame to include")
+    parser.add_argument("--top", type=int, default=5, help="show this many longest steps per session")
+    parser.add_argument("--json", action="store_true", help="print a machine-readable report")
+    args = parser.parse_args()
+    try:
+        result = read(args.paths, args.first, args.last, args.top)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        describe(result)
+
+
+if __name__ == "__main__":
+    main()

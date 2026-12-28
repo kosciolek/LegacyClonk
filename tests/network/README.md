@@ -42,6 +42,32 @@ The log contains a random number for each recording, numerical peer IDs, relativ
 
 On macOS, 12 windowed Track runs with two guests and a separate server had no hitches with or without logging. These used 70 ms RTT, 60 warmup steps, 530 measured steps and varying key timings. Averaging the slower guest's P95 key-to-draw time over seeds 7, 19 and 83 gave 83 ms with logging off and 82 ms on for direct play. With forwarding it was 129 and 132 ms respectively. The three files together averaged 134 kB per run. In a separate fast write test of 870,000 synthetic steps, the last five files held 499,933 steps without a gap or queue overrun. Actual retention depends on the number of connections and game speed.
 
+### Reading a recording
+
+Use Python 3.9 or later. Each folder argument reads the standard files from oldest to newest. You can also pass individual files in chronological order. A truncated row at the end of a recording counts as a skipped row.
+
+```sh
+python3 -B tests/network/timing_report.py recordings/guest1 recordings/guest2 recordings/server
+python3 -B tests/network/timing_report.py NetworkTiming.log --first 1500 --last 1800 --top 10 --json
+```
+
+Look for a mark and compare the same frame on each machine. Each mark reports the largest gap in the previous ten seconds, up to 500 intervals. A positive `ready_ms` means the controls arrived after the first attempt to advance. A high `resume_ms` means more time passed before the game consumed them. If they were ready early, check work on the previous step, draw gaps and other peers. A long step can have several causes.
+
+* **F1** records a completed step. It includes the resulting frame, target step duration, gap since the last advance, work through graphics, draws and longest draw interval, control rate, mode, lead, control tick, waits, readiness, resume delay, transit estimate, last contributing peer, host assistance and input times. Work excludes sound. The first step after a reset has no gap. Steps between control ticks have no deadline. The latest contributor can include the local machine and can be ambiguous within one millisecond. A complete turn from the host identifies the host.
+* **L1** samples each control route about once a second. It gives the remote peer, UDP, TCP, forwarding or pending status, last round trip, requested fragments including retries and approximate bytes per second in and out. A forwarded peer has no separate connection statistics. Check the host route as well. A request count is a snapshot of a completed interval. It cannot give an exact packet loss percentage.
+* **P1** reports progress once a second, even while waiting. The report shows the longest sampled time since an advance while a control was missing. A gap without an ending frame has no completed step to measure. Check overruns and missing frames before drawing conclusions. Pausing or resynchronizing resets the interval.
+* **M1** marks a frame manually. All four row types start with the recording ID, local client number, elapsed milliseconds and frame. Recording IDs are local. Match frames across machines in the same game.
+
+`queue_ms` measures from the oldest local player control in a batch to submission. `input_ms` measures from that same point until the game consumes the corresponding turn. It excludes time before input entered the game queue. A control can have no visible effect or be skipped in asynchronous mode. For visible motion use the [windowed movement test](#time-to-the-first-pixel-of-a-walk).
+
+To check the recording against the more detailed test trace, add `--timing-log` to a benchmark. This also checks for input timings on every playing machine and rejects malformed rows and queue overruns. Its timeline labels an interval by its starting frame. For example, compare timeline frame 77 with recording frame 78.
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --profile peer-outage --timing-log \
+  --warmup 60 --frames 530 --seed 23 --out /tmp/lc-timing
+python3 -B tests/network/timing_report.py /tmp/lc-timing/Client /tmp/lc-timing/Client2 --first 61 --last 590
+```
+
 ## Approaches ranked by expected return on effort
 
 The ranking favors a reduction in visible pauses and input delay with low risk to saved games, replays and multiplayer synchronization. Each approach needs a test that can distinguish better pacing from a deeper input queue.

@@ -125,23 +125,41 @@ class SuiteTests(unittest.TestCase):
 
 
 class LauncherTests(unittest.TestCase):
+    def test_timing_log_must_capture_local_inputs_on_playing_machines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "NetworkTiming.log"
+            row = "F1,185,1,1000,30,28,28,2,2,14,1,0,2,29,0,-12,0,35,0,0,"
+            path.write_text(row + "-1,-1\n")
+            netbench.check_timing_log(root, playing=False)
+            with self.assertRaisesRegex(ValueError, "input"):
+                netbench.check_timing_log(root, playing=True)
+            path.write_text(row + "10,66\n")
+            netbench.check_timing_log(root, playing=True)
+            path.write_text(row + "10,66\n" + "P1,185,1,1030,30,1,0,30,2\n")
+            with self.assertRaisesRegex(ValueError, "overrun"):
+                netbench.check_timing_log(root, playing=True)
+
     def test_headless_host_only_uses_the_server_binary(self):
         with tempfile.TemporaryDirectory() as tmp, patch("netbench.subprocess.Popen") as popen:
             root = Path(tmp)
             args = SimpleNamespace(launcher=root / "client" / "run.sh",
                                    host_launcher=root / "server" / "run.sh",
-                                   server=True, keyboard=True, sweep_keys=True, render=True,
+                                   server=True, keyboard=True, sweep_keys=True, render=True, timing_log=False,
                                    rate=None, mode=0, no_smoothing=False, smooth_host=False,
                                    frames=500, warmup=60, scenario="game.c4s", profile="leave", players=3)
             netbench.launch("Host", root, 101, 102, 103, args)
             host = popen.call_args
+            self.assertNotIn("LogNetworkTiming", (root / "Host" / "test.cfg").read_text())
             self.assertEqual(host.args[0][0], str(args.host_launcher))
             self.assertEqual(host.kwargs["cwd"], args.host_launcher.parent)
             self.assertEqual(host.kwargs["stdin"], subprocess.PIPE)
             self.assertIn("/console", host.args[0])
             self.assertNotIn("LC_NET_TEST_KEYS", host.kwargs["env"])
             self.assertFalse(any(arg.endswith(".c4p") for arg in host.args[0]))
+            args.timing_log = True
             netbench.launch("Client", root, 104, 102, 105, args)
+            self.assertIn("LogNetworkTiming=true", (root / "Client" / "test.cfg").read_text())
             client = popen.call_args
             self.assertEqual(client.args[0][0], str(args.launcher))
             self.assertEqual(client.kwargs["cwd"], args.launcher.parent)

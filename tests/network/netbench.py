@@ -638,6 +638,7 @@ def launch(role, out, udp_port, ref_port, relay_port, args, tcp_port=0):
         (player / "Player.txt").write_text(f"[Player]\nName={role}\n[Preferences]\nColorDw={color}\n{keys}")
         cmd.append(str(player))
     rate = f"ControlRate={args.rate}" if args.rate else ""
+    timing_log = "LogNetworkTiming=true" if args.timing_log else ""
     smooth = "SmoothNetworkMotion=false" if args.no_smoothing or (args.smooth_host and not host) else ""
     config.write_text(f"""[General]
 LanguageEx="US,DE"
@@ -655,6 +656,7 @@ MenuMusic=false
 MenuSound=false
 [Network]
 {rate}
+{timing_log}
 WorkPath="{folder}/Network"
 PortTCP={tcp_port}
 PortUDP={udp_port}
@@ -796,6 +798,17 @@ def check_transport(stats, tcp_fallback):
             raise ValueError(f"{role} bypassed the UDP relay via TCP")
 
 
+def check_timing_log(folder, playing):
+    import timing_report
+    result = timing_report.read([folder], top=1)
+    if result["skipped_rows"] or not any(s["steps"] for s in result["sessions"]):
+        raise ValueError(f"{folder.name} has an incomplete timing log")
+    if any(s["overruns"] for s in result["sessions"]):
+        raise ValueError(f"{folder.name} timing log overrun")
+    if playing and not any(s["input_ms"]["samples"] for s in result["sessions"]):
+        raise ValueError(f"{folder.name} timing log has no local input timings")
+
+
 def run(args, out):
     roles = ROLES[:args.players + int(args.server)]
     playing = roles[1:] if args.server else roles
@@ -824,6 +837,8 @@ def run(args, out):
     traces = {}
     for role in roles:
         log = (out / (role + ".log")).read_text(errors="replace")
+        if args.timing_log:
+            check_timing_log(out / role, role in playing)
         if args.keyboard and role in playing and "NET,key," not in log:
             raise ValueError(f"{role} did not send SDL key events")
         traces[role] = read_trace(log)
@@ -859,7 +874,7 @@ def run(args, out):
                   route_links=args.route_links, uplink=args.uplink,
                   uploads={role: q.stats() for role, q in zip(roles, uploads)},
                   frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
-                  sweep_keys=args.sweep_keys, server=args.server,
+                  sweep_keys=args.sweep_keys, server=args.server, timing_log=args.timing_log,
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
                   repeated_data=sum(link.repeated for link in links.values()), packet_types=dict(types),
                   fault_control=trigger if args.profile in TIMED_FAULTS or args.profile == "leave-input" else None,
@@ -920,6 +935,7 @@ def main():
     smoothing.add_argument("--smooth-host", action="store_true", help="disable smoothing on clients only")
     parser.add_argument("--keyboard", action="store_true", help="send SDL key events in the windowed game")
     parser.add_argument("--sweep-keys", action="store_true", help="vary SDL event timing across a simulation step")
+    parser.add_argument("--timing-log", action="store_true", help="also save the in-game diagnostic files for each peer")
     parser.add_argument("--scenario", default="Worlds.c4f/Lavacaves.c4s",
                         help="scenario path or 'track' for long runs on flat terrain")
     parser.add_argument("--out", type=Path, help="new directory for both logs and JSON")
