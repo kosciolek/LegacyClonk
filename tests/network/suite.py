@@ -50,15 +50,17 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
     if host_launcher and "--server" in args:
         args.extend(["--host-launcher", str(host_launcher)])
     if sweep_keys:
-        return [*args, "--sweep-keys", "--max-input-draw-ms", str(drawn), "--min-motion-fps", "55"]
+        return [*args, "--sweep-keys", "--max-input-draw-ms", str(drawn), "--min-motion-fps", "55",
+                "--max-motion-gap-ms", str(gap)]
     return [*args, "--max-input-ms", str(queued)]
 
 
 def worst(peers, server=False):
     result = {}
-    for key in ("fps", "p99_ms", "max_ms", "hitches", "hitch_excess_ms", "input_p95_ms", "input_draw_p95_ms"):
+    for key in ("fps", "p99_ms", "max_ms", "hitches", "hitch_excess_ms", "input_p95_ms", "input_draw_p95_ms",
+                "motion_gap_max_ms"):
         values = [p[key] for role, p in peers.items()
-                  if not (server and role == "Host" and key.startswith("input_"))]
+                  if not (server and role == "Host" and key.startswith(("input_", "motion_")))]
         result[key] = None if None in values else (min if key == "fps" else max)(values)
     return result
 
@@ -127,6 +129,7 @@ def main():
                   f"hitches {result['hitches']} ({result['hitch_excess_ms']} ms extra)  "
                   f"P95 input {result['input_p95_ms']} ms"
                   + (f"  P95 first draw {result['input_draw_p95_ms']} ms" if args.sweep_keys else "")
+                  + (f"  max motion gap {result['motion_gap_max_ms']} ms" if args.sweep_keys else "")
                   + (f"  departure {result['departure_gap_ms']} ms" if "departure_gap_ms" in result else ""),
                   flush=True)
         except (OSError, KeyError, ValueError) as exc:

@@ -61,8 +61,8 @@ class SuiteTests(unittest.TestCase):
 
     def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
         client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
-                      input_p95_ms=83, input_draw_p95_ms=86)
-        server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None)
+                      input_p95_ms=83, input_draw_p95_ms=86, motion_gap_max_ms=45)
+        server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None, motion_gap_max_ms=None)
         peers = {"Host": server, "Client": client, "Client2": client}
         self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32))
         self.assertEqual(netbench.failures(peers, {"p99_ms": 31, "input_p95_ms": 90}, server=True),
@@ -92,6 +92,9 @@ class SuiteTests(unittest.TestCase):
             self.assertNotIn("--sweep-keys", headless)
             self.assertIn("--sweep-keys", windowed)
             self.assertIn("--max-input-draw-ms", windowed)
+            self.assertNotIn("--max-motion-gap-ms", headless)
+            self.assertEqual(windowed[windowed.index("--max-motion-gap-ms") + 1],
+                             windowed[windowed.index("--max-gap-ms") + 1])
             self.assertEqual(windowed[windowed.index("--seed") + 1], "19")
         self.assertEqual(sizes, {2, 3, 4})
         self.assertIn("--via-host", suite.arguments("relay", 19, False))
@@ -113,11 +116,11 @@ class SuiteTests(unittest.TestCase):
 
     def test_suite_reports_worst_peer_per_metric(self):
         host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
-                    input_p95_ms=83, input_draw_p95_ms=None)
+                    input_p95_ms=83, input_draw_p95_ms=None, motion_gap_max_ms=None)
         client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, hitch_excess_ms=0, input_p95_ms=55)
         result = suite.worst({"Host": host, "Client": client})
         self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1, hitch_excess_ms=15,
-                                      input_p95_ms=83, input_draw_p95_ms=None))
+                                      input_p95_ms=83, input_draw_p95_ms=None, motion_gap_max_ms=None))
 
 
 class LauncherTests(unittest.TestCase):
@@ -653,6 +656,35 @@ NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
             netbench.check_inputs(data, 60, 90)
         netbench.check_inputs(data, 60, 77)
 
+    def test_motion_gap_includes_identical_draws_while_waiting(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,present,500,1,1,3,3
+NET,present,14500,1,2,0,3
+NET,present,28500,1,0,0,0
+NET,present,42500,1,0,0,0
+NET,present,56500,1,0,0,0
+NET,tick,70000,70500,2,2,2,1,1,2,7,9,10,1
+NET,present,70500,2,1,3,3
+NET,present,84500,2,2,0,3
+NET,tick,98000,98500,3,3,2,1,1,2,7,9,10,1
+NET,present,98500,3,1,3,3
+""")
+        timeline = []
+        stats = netbench.summarize(data, 1, 3, timeline)
+        self.assertEqual(stats["present_p99_ms"], 14)
+        self.assertEqual(stats["motion_gap_p99_ms"], 56)
+        self.assertEqual(stats["motion_gap_max_ms"], 56)
+        self.assertEqual([s.motion_gap_ms for s in timeline], [56, 14])
+        self.assertEqual(netbench.summarize(data, 2, 3)["motion_gap_max_ms"], 14)
+        data.presents = [(*p[:4], 0) for p in data.presents]
+        self.assertIsNone(netbench.summarize(data, 1, 3)["motion_gap_max_ms"])
+
+    def test_motion_limits_apply_to_every_player_but_skip_the_console_server(self):
+        peers = {"Host": {"motion_gap_max_ms": None}, "Client": {"motion_gap_max_ms": 14},
+                 "Client2": {"motion_gap_max_ms": 60}}
+        self.assertEqual(netbench.failures(peers, {"motion_gap_max_ms": 42}, server=True),
+                         ["Client2 motion_gap_max_ms 60 exceeds 42"])
+
     def test_motion_rate_counts_only_draws_that_move_visible_objects(self):
         data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
 NET,present,500,1,1,3,200
@@ -726,6 +758,7 @@ NET,present,56500,3,0,0
         self.assertEqual(stats["present_fps"], 71.43)
         self.assertEqual(stats["present_p99_ms"], 14)
         self.assertIsNone(stats["motion_fps"])
+        self.assertIsNone(stats["motion_gap_max_ms"])
         self.assertEqual(stats["interpolated_draws"], 2)
 
     def test_all_players_must_match(self):

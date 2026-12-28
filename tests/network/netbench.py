@@ -422,6 +422,7 @@ class Sample:
     input_full_draw_ms: Optional[float] = None
     sample_ms: Optional[float] = None
     assisted: Optional[int] = None
+    motion_gap_ms: Optional[float] = None
 
 
 def summarize(trace, first, last, timeline=None):
@@ -444,8 +445,9 @@ def summarize(trace, first, last, timeline=None):
     for a, b in zip(draws, draws[1:]):
         samples[b.frame - 1].draw_gap_ms = (b.end - a.end) / 1000
     presents = [p for p in trace.presents if first <= p[1] <= last]
-    present_gaps, movements = [], []
-    for (start, frame, _, blended, _), (end, _, _, _, motion) in zip(presents, presents[1:]):
+    present_gaps, movements, motion_gaps = [], [], []
+    last_motion = None
+    for (start, frame, _, blended, previous), (end, _, _, _, motion) in zip(presents, presents[1:]):
         if frame >= last:
             break
         gap = (end - start) / 1000
@@ -456,6 +458,16 @@ def summarize(trace, first, last, timeline=None):
         if motion is not None:
             row.max_motion_px = max(row.max_motion_px or 0, motion)
             movements.append(motion)
+        # A blocked game can keep drawing the same positions. Include
+        # those draws in the gap between two visible movements.
+        if previous is None:
+            last_motion = None
+        elif previous:
+            last_motion = start
+        if motion and last_motion is not None:
+            elapsed = (end - last_motion) / 1000
+            motion_gaps.append(elapsed)
+            row.motion_gap_ms = max(row.motion_gap_ms or 0, elapsed)
     for frame, offset, resume, transit in trace.deadlines:
         if first <= frame < last:
             samples[frame].ready_ms = offset
@@ -528,6 +540,8 @@ def summarize(trace, first, last, timeline=None):
         motion_fps=round(1000 * sum(m > 0 for m in movements) / sum(present_gaps), 2)
             if movements and len(movements) == len(present_gaps) else None,
         motion_p95_px=percentile(movements, .95),
+        motion_gap_p99_ms=percentile(motion_gaps, .99),
+        motion_gap_max_ms=round(max(motion_gaps), 2) if motion_gaps else None,
         interpolated_draws=sum(s.interpolated_objects > 0 for s in samples.values()),
         work_p95_ms=percentile([s.work_ms for s in samples.values()], .95),
     )
@@ -835,7 +849,7 @@ def run(args, out):
 def failures(peers, limits, server=False):
     return [f"{role} {name} {stats[name]} exceeds {limit}"
             for role, stats in peers.items() for name, limit in limits.items()
-            if not (server and role == "Host" and name.startswith(("input_", "present_")))
+            if not (server and role == "Host" and name.startswith(("input_", "present_", "motion_")))
             if limit is not None and (stats[name] is None or stats[name] > limit)]
 
 
@@ -880,6 +894,7 @@ def main():
     parser.add_argument("--max-input-ms", type=float)
     parser.add_argument("--max-input-draw-ms", type=float, help="P95 from local input to first completed draw")
     parser.add_argument("--max-p99-present-ms", type=float, help="P99 interval between completed draws")
+    parser.add_argument("--max-motion-gap-ms", type=float, help="longest gap between draws with visible movement")
     parser.add_argument("--max-gap-ms", type=float)
     parser.add_argument("--max-hitches", type=int)
     parser.add_argument("--max-queue-drops", type=int, help="maximum packets dropped by each sender's upload queue")
@@ -926,7 +941,7 @@ def main():
     if min(args.direct_after, args.tcp_fallback) < 0 or ((args.direct_after or args.tcp_fallback) and args.mode != 0):
         parser.error("temporary blocks need positive seconds and decentralized controls")
     if (args.keyboard or args.no_smoothing or args.smooth_host or args.min_present_fps is not None
-            or args.min_motion_fps is not None
+            or args.min_motion_fps is not None or args.max_motion_gap_ms is not None
             or args.max_input_draw_ms is not None or args.max_p99_present_ms is not None):
         args.render = True
     if args.frames < 40 or args.warmup < 10:
@@ -948,6 +963,7 @@ def main():
     errors = failures(result["peers"], dict(p99_ms=args.max_p99_ms,
                       input_p95_ms=args.max_input_ms, max_ms=args.max_gap_ms,
                       input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
+                      motion_gap_max_ms=args.max_motion_gap_ms,
                       hitches=args.max_hitches), server=args.server)
     for failure in failures(result["uploads"], {"dropped": args.max_queue_drops}):
         errors.append("upload queue " + failure)
