@@ -60,8 +60,9 @@ const comparing = Boolean(run.comparison);
 const peers = comparing ? roles.length / 2 : roles.length;
 const players = run.server ? peers - 1 : peers;
 const colors = comparing
-    ? ["#c2502c","#935400","#a42d61","#bf7856","#d33917"].slice(0,peers).concat(["#007466","#2555a4","#6042bc","#438893","#305a47"])
-    : ["#06796e","#cc532a","#7053c7","#96700a","#2555a4"];
+    ? ["#c2502c","#935400","#a42d61","#bf7856","#d33917","#9b5543","#ce4e87","#8c362e","#b37609"].slice(0,peers)
+        .concat(["#007466","#2555a4","#6042bc","#438893","#305a47","#6c7d27","#2071b4","#8c4dbc","#389360"])
+    : ["#06796e","#cc532a","#7053c7","#96700a","#2555a4","#a42d61","#6c7d27","#438893","#9b5543"];
 const mode = ["Decentralized", "Central", "Async"][run.mode];
 const frameMs = run.frame_ms, hitch = frameMs * 1.5;
 const profile = run.link ? run.link[0] + " ms RTT" : run.profile.toUpperCase();

@@ -1,6 +1,6 @@
 [Head]
 Title=Network Test Track
-MaxPlayer=4
+MaxPlayer=8
 
 [Definitions]
 Definition1=Objects.c4d

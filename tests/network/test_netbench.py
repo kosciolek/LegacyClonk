@@ -252,6 +252,16 @@ class LinkTests(unittest.TestCase):
         link.delay_ms(control, False)
         link.validate(require_direct=True)
 
+    def test_eight_guests_and_separate_host_have_distinct_slots(self):
+        self.assertEqual(netbench.ROLES[:5], ("Host", "Client", "Client2", "Client3", "Client4"))
+        self.assertEqual(len(set(netbench.ROLES[:9])), 9)
+        self.assertEqual(len(set(netbench.PLAYER_COLORS[:8])), 8)
+        # A player sent this control to the server for seven other guests.
+        packet = bytes.fromhex("05 00 07 02 03 04 05 06 07 08 04 40 01 00 ff")
+        self.assertTrue(netbench.forwarded_control(packet, True))
+        self.assertFalse(netbench.forwarded_control(packet[:-1], True))
+        self.assertFalse(netbench.forwarded_control(packet, False))
+
     def test_guest_sends_its_control_to_host_inside_a_forward_request(self):
         # A three-player packet excluding the already connected second guest.
         guest = bytes.fromhex("04 01 01 02 04 40 01 00 ff")

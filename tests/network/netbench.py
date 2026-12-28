@@ -27,7 +27,8 @@ from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK = "::1"
-ROLES = ("Host", "Client", "Client2", "Client3", "Client4")
+PLAYER_COLORS = (0x0000ff, 0xff0000, 0x00aa00, 0xff8800, 0x9900ee, 0x00cccc, 0xeeee00, 0xdd4488)
+ROLES = ("Host", "Client", *(f"Client{i}" for i in range(2, len(PLAYER_COLORS) + 1)))
 HOST_FAULTS = ("recovery", "stale", "burst", "step")
 TIMED_FAULTS = (*HOST_FAULTS, "peer-outage")
 DEPARTURE_PROFILES = ("leave", "leave-input")
@@ -632,7 +633,7 @@ def launch(role, out, udp_port, ref_port, relay_port, args, tcp_port=0):
     if playing:
         player = folder / (role + ".c4p")
         player.mkdir()
-        color = (0x0000ff, 0xff0000, 0x00aa00, 0xff8800)[ROLES.index(role) - int(args.server)]
+        color = PLAYER_COLORS[ROLES.index(role) - int(args.server)]
         keys = "Control=0\nAutoStopControl=1\nMouse=0\n" if args.keyboard else ""
         (player / "Player.txt").write_text(f"[Player]\nName={role}\n[Preferences]\nColorDw={color}\n{keys}")
         cmd.append(str(player))
@@ -900,7 +901,7 @@ def main():
                         help="replace base link settings between two peers, e.g. Client Client2 150 8 0")
     parser.add_argument("--uplink", type=int, nargs=2, metavar=("KBPS", "QUEUE_MS"),
                         help="limit each machine's total UDP upload during play and drop excess traffic")
-    parser.add_argument("--players", type=int, choices=range(2, 5), default=2)
+    parser.add_argument("--players", type=int, choices=range(2, len(PLAYER_COLORS) + 1), default=2)
     parser.add_argument("--server", action="store_true", help="add a headless host with no local player")
     routing = parser.add_mutually_exclusive_group()
     routing.add_argument("--via-host", action="store_true", help="block direct connections between clients")
@@ -970,7 +971,7 @@ def main():
             args.players + args.server < 3 or args.via_host or args.direct_after or args.tcp_fallback or args.mode != 0):
         parser.error(f"{args.profile} needs two directly connected guests in decentralized mode")
     if (args.via_host or args.direct_after) and not args.server and args.players < 3:
-        parser.error("host forwarding requires at least two clients (use --server or --players 3 or 4)")
+        parser.error("host forwarding requires at least two clients (use --server or at least three players)")
     if args.server and args.smooth_host:
         parser.error("the non-playing server does not render")
     if min(args.direct_after, args.tcp_fallback) < 0 or ((args.direct_after or args.tcp_fallback) and args.mode != 0):
