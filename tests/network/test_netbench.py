@@ -312,6 +312,33 @@ class LinkTests(unittest.TestCase):
         link.validate()
         self.assertEqual(link.dropped, 2)
 
+    def test_peer_outage_cuts_only_an_established_guest_pair(self):
+        self.assertEqual(netbench.route_profile("peer-outage", 1, 2), "peer-outage")
+        for pair in ((0, 1), (0, 2), (1, 3), (2, 3)):
+            self.assertEqual(netbench.route_profile("peer-outage", *pair), "wan")
+
+        def packet(nr):
+            return struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+
+        link = netbench.Link("peer-outage", 7, trigger=2)
+        link.delay_ms(packet(1), True, 1)
+        with self.assertRaisesRegex(ValueError, "both directions"):
+            link.delay_ms(packet(2), True, 2)
+
+        link = netbench.Link("peer-outage", 7, trigger=2)
+        link.delay_ms(packet(1), True, 1)
+        link.delay_ms(packet(1), False, 1)
+        self.assertIsNone(link.delay_ms(packet(2), True, 2))
+        self.assertIsNone(link.delay_ms(packet(2), False, 5.999))
+        self.assertIsNone(link.delay_ms(b"\x05", False, 4))
+        self.assertIsNotNone(link.delay_ms(packet(2), True, 6))
+        self.assertIsNotNone(link.delay_ms(packet(3), False, 6))
+        with self.assertRaisesRegex(ValueError, "both directions"):
+            link.validate(require_direct=True)
+        self.assertIsNotNone(link.delay_ms(packet(3), True, 6.1))
+        link.validate(require_direct=True)
+        self.assertEqual(link.dropped, 3)
+
     def test_short_burst_blocks_back_to_back_copies(self):
         link = netbench.Link("burst", 7)
         for nr in range(1, 56):

@@ -185,6 +185,17 @@ An additional stress test used `--profile wan --tcp-fallback 25 --scenario track
 
 The first control on a new path can still arrive late. With four players, paths can change several seconds apart and one player had three 43–47 ms gaps. If this happens frequently in real matches, measure the auto-accepted UDP handshake round trip and test using it to estimate transit before the first control goes out. Exclude handshakes that wait for a login decision or a retransmission.
 
+### Losing the direct route during play
+
+Start a normal direct match and interrupt only the link between the first two guests. Both can still reach the host. This differs from `--via-host`, which blocks the direct connection from the start.
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --profile peer-outage \
+  --seed 23 --frames 530 --warmup 60 --max-gap-ms 750
+```
+
+The relay waits for fresh direct controls in both directions and then drops all UDP between those guests for four seconds. It requires fresh controls in both directions again after the interruption. Replayed packets alone cannot pass that check. Try `--players 4` with or without `--server` to include unaffected guests. The maximum gap budget matters because a single freeze may barely affect P99.
+
 ### Leaving a match
 
 A guest sends a final message on its ordered connection and closes UDP. When both packets left less than a millisecond apart, one short interruption could lose them together. The server would wait for its 30-second ping timeout, even if the guest had closed TCP cleanly. The departing guest now notifies both connections before closing either, allowing 32 ms between the message and the UDP close. This adds no packets. A host removing a player never sleeps for this.
@@ -315,6 +326,7 @@ python3 -B tests/network/suite.py --sweep-keys --launcher ./run.sh \
 | `reorder` | WAN with independent delivery order |
 | `recovery` | Drop one host control and its first repair request |
 | `leave` | Block the last guest's outgoing UDP to the host for 15 ms at departure and check that play resumes |
+| `peer-outage` | Drop all direct UDP between the first two guests for four seconds during play. Requires two guests and decentralized controls |
 | `stale` | Drop one host control and delay its first repair request until a later acknowledgment overtakes it |
 | `burst` | Block host traffic for 6 ms every 32 controls |
 | `step` | Switch from WAN to distant for 100 controls, then back |

@@ -68,6 +68,7 @@ el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", si
     run.link ? "±" + run.link[1] + " ms one-way jitter, " + run.link[2] + "% loss" : "",
     run.uplink ? run.uplink[0] + " kbit/s upload per machine, " + run.uplink[1] + " ms queue" : "",
     run.direct_after ? "Direct connections blocked for " + run.direct_after + " s" : "",
+    run.profile === "peer-outage" ? "Client and Client2 lose their direct route for 4 s" : "",
     run.tcp_fallback ? "Local TCP with UDP blocked for " + run.tcp_fallback + " s" : "",
     frameMs + " ms per frame", comparing ? "" : "Control rate " + run.rate, run.render ? "Windowed" : "Headless",
     run.sweep_keys ? "SDL keys at varying offsets" : run.keyboard ? "SDL keys" : "Queued controls",

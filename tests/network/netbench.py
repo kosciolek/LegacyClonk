@@ -28,7 +28,7 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK = "::1"
 ROLES = ("Host", "Client", "Client2", "Client3", "Client4")
-TIMED_FAULTS = ("recovery", "stale", "burst", "step")
+TIMED_FAULTS = ("recovery", "stale", "burst", "step", "peer-outage")
 # One-way delay, uniform +/- jitter (ms), probability of dropping a datagram.
 PROFILES = {
     "lan": (0, 0, 0),
@@ -40,6 +40,7 @@ PROFILES = {
     "reorder": (35, 7, 0),
     "recovery": (35, 7, 0),
     "leave": (35, 7, 0),
+    "peer-outage": (35, 7, 0),
     "stale": (35, 7, 0),
     "burst": (35, 7, 0),
     "step": (35, 7, 0),
@@ -65,6 +66,8 @@ def custom_profile(rtt, jitter, loss_percent):
 
 
 def route_profile(profile, a, b, last_guest=1):
+    if profile == "peer-outage":
+        return "peer-outage" if (a, b) == (1, 2) else "wan"
     if profile == "leave":
         return "leave" if (a, b) == (0, last_guest) else "wan"
     if profile == "mixed":
@@ -165,11 +168,13 @@ class Link:
                 self.blocked += 1
                 return None
         control = False
+        repeat = False
         drop_control = False
         if len(data) >= 14 and data[0] == 4:
             nr, start = struct.unpack_from("=II", data, 1)
             control = start == nr and (data[13] == 0x40 or forwarded_control(data[13:], from_host))
-            if (from_host, nr) in self.seen:
+            repeat = (from_host, nr) in self.seen
+            if repeat:
                 self.repeated += 1
             elif start == nr:
                 self.types[hex(data[13])] += 1
@@ -183,6 +188,11 @@ class Link:
                     self.controls += 1
                     if self.profile in ("recovery", "stale") and self.controls == self.trigger:
                         self.missing = nr
+                    if self.profile == "peer-outage" and self.controls == self.trigger:
+                        if len(self.direct_senders) != 2:
+                            raise ValueError("need direct controls in both directions before the outage")
+                        self.direct_senders.clear()
+                        self.burst_end = now + 4
                     if self.profile == "burst" and self.controls >= self.trigger and (self.controls - self.trigger) % 32 == 0:
                         self.burst_end = now + .006
             self.seen.add((from_host, nr))
@@ -200,13 +210,14 @@ class Link:
                     return 1500
                 self.dropped += 1
                 return None
-        if (from_host == self.burst_from_host and now < self.burst_end) or self.rng.random() < self.loss:
+        blocked = self.profile == "peer-outage" or from_host == self.burst_from_host
+        if (blocked and now < self.burst_end) or self.rng.random() < self.loss:
             self.dropped += 1
             return None
-        if control:
+        if control and not (self.profile == "peer-outage" and repeat):
             # A working host route can otherwise hide an unused peer link.
-            # Count only packets that make it through the relay, including
-            # a successful repeat when the original was dropped.
+            # Usually a successful repair counts. After a peer outage
+            # only fresh controls can prove the route is back.
             self.direct_senders.add(from_host)
             if self.direct_after and self.first_direct_s is None:
                 self.first_direct_s = round(now - self.started, 3)
@@ -230,6 +241,8 @@ class Link:
             raise ValueError("no burst triggered, try more frames")
         if self.profile == "leave" and not self.burst_end:
             raise ValueError("no guest goodbye observed")
+        if self.profile == "peer-outage" and not self.burst_end:
+            raise ValueError("no direct peer interruption, try more frames")
         if self.profile == "step" and self.controls < self.trigger + 100:
             raise ValueError("did not complete the route change, try more frames")
 
@@ -815,6 +828,9 @@ def main():
         args.profile = "wan"
     if args.sweep_keys:
         args.keyboard = True
+    if args.profile == "peer-outage" and (args.players + args.server < 3 or args.via_host or
+                                           args.direct_after or args.tcp_fallback or args.mode != 0):
+        parser.error("peer-outage needs two directly connected guests in decentralized mode")
     if (args.via_host or args.direct_after) and not args.server and args.players < 3:
         parser.error("host forwarding requires at least two clients (use --server or --players 3 or 4)")
     if args.server and args.smooth_host:
