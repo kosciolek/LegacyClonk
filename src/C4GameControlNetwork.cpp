@@ -220,8 +220,13 @@ bool C4GameControlNetwork::CtrlNeeded(int32_t iFrame) const // by main thread
 
 bool C4GameControlNetwork::CanSamplePlayerInput() const
 {
+	return !Game.FullSpeed && !Game.HaltCount && Game.FrameSkip == 1 && !C4GUI::IsActive() && HasTwoPlayerUDP();
+}
+
+bool C4GameControlNetwork::HasTwoPlayerUDP() const
+{
 	if (!fRunning || eMode != CNM_Decentral || iTargetTick >= 0 || pParent->ControlRate != 1 ||
-		iTargetFPS != DefaultTargetFPS || Game.FullSpeed || Game.HaltCount || Game.FrameSkip != 1 || C4GUI::IsActive())
+		iTargetFPS != DefaultTargetFPS)
 		return false;
 	const int clients = Game.Clients.getClientCnt();
 	if ((clients != 2 && clients != 3) || Game.Players.GetCount() != 2 ||
@@ -548,7 +553,8 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	bool usedRelay = false, renew = false;
 	const bool centralClient = eMode != CNM_Decentral && !fHost;
 	bool hasRemote = centralClient;
-	bool directHost = fHost;
+	int serverEarlyMs = 0, playerTransit = -1;
+	bool directHost = fHost, allUDP = fHost;
 	const auto log = Game.pNetworkStatistics ? Game.pNetworkStatistics->timing.get() : nullptr;
 	int lastClient = -1;
 	std::uint32_t newestAge = UINT32_MAX;
@@ -574,8 +580,17 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 		if (remote && remote->getMsgConn())
 		{
 			directHost = directHost && remote->getMsgConn()->hasDirectControls();
+			allUDP = allUDP && remote->getMsgConn()->getProtocol() == P_UDP;
 			const bool viaHost = assisted && !ctrl && id != C4ClientIDHost;
-			paths.Add(remote->getMsgConn()->getPingTime(), viaHost);
+			const int ping = remote->getMsgConn()->getPingTime();
+			paths.Add(ping, viaHost);
+			if (id == C4ClientIDHost)
+			{
+				if (ctrl && iWaitStart != -1)
+					serverEarlyMs = static_cast<std::int32_t>(static_cast<std::uint32_t>(iWaitStart) - ctrl->getTime());
+			}
+			else if (ping >= 0)
+				playerTransit = std::max(playerTransit, ping / 2 + ping % 2);
 			if (viaHost)
 			{
 				usedRelay = true;
@@ -607,21 +622,31 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	const auto ready = static_cast<std::uint32_t>(complete.getTime());
 	// Ignore small timer/scheduler discrepancies when counting missed deadlines.
 	const bool late = iWaitStart != -1 && static_cast<std::int32_t>(ready - iWaitStart) > 3;
-	const int transit = paths.Transit(centralClient);
+	// Opening a menu stops late key sampling but does not change the route.
+	const bool directGuests = !fHost && !paths.tunneled && !assisted &&
+	                          Game.Clients.getClientCnt() == 3 && HasTwoPlayerUDP();
+	const int transit = timing.GuestTransit(paths.Transit(centralClient), directGuests ? playerTransit : -1,
+	                                        serverEarlyMs, Application.iGameTickDelay);
 	if (usedRelay) timing.HostReplay();
-	// Dropping the extra lead all at once can make the host wait a
-	// whole step for us. Recover a little clock skew first, while all
-	// controls are at least one step early.
-	if (iWaitStart != -1 && iTargetFPS == DefaultTargetFPS && pParent->ControlRate == 1 &&
-	    timing.CanCatchUp(Application.iGameTickDelay, static_cast<std::int32_t>(iWaitStart - ready)))
-		Application.CatchUpOneMillisecond();
 	// A packet forwarded on this same ordered stream still has to wait
 	// behind a missing host control. Only extend a dedicated stream.
-	const bool nonPlayingHost = directHost && !paths.tunneled && eMode == CNM_Decentral && iTargetTick < 0 &&
-		Game.Players.GetCount() >= 2 && !Game.Players.GetLocalByIndex(0);
+	using Server = C4ControlTiming::Server;
+	auto server = Server::None;
+	if (directHost && !paths.tunneled && eMode == CNM_Decentral && iTargetTick < 0 &&
+	    Game.Players.GetCount() >= 2 && !Game.Players.GetLocalByIndex(0))
+	{
+		const bool pair = allUDP && Game.Clients.getClientCnt() == 3 && Game.Players.GetCount() == 2 &&
+		                  Game.Players.GetByIndex(0)->AtClient != Game.Players.GetByIndex(1)->AtClient;
+		server = pair ? Server::DirectPair : Server::Direct;
+	}
+	// Recover a little skew after a late repair or host replay.
+	// A step at once could make another participant wait for us.
+	if (iWaitStart != -1 && iTargetFPS == DefaultTargetFPS && pParent->ControlRate == 1 &&
+	    timing.TakeCatchUp(Application.iGameTickDelay, static_cast<std::int32_t>(iWaitStart - ready), server))
+		Application.CatchUpOneMillisecond();
 	timing.Update(transit, ready, late,
 		Application.iGameTickDelay, pParent->ControlRate, iTargetFPS == DefaultTargetFPS ? 0 : iTargetFPS,
-		nonPlayingHost);
+		server);
 	if (usedRelay && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Assist();
 	if (log && iWaitStart != -1)
 		log->Ready(complete.getCtrlTick(), iWaitStart, ready, now, transit,

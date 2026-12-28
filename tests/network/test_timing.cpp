@@ -44,6 +44,89 @@ int main()
 	assert(active.Transit(false) == 102);
 	assert(active.Transit(true) == 82);
 
+	// A faraway server can receive our keys later only while its
+	// own controls arrive well ahead of us. Keep the player budget.
+	C4ControlTiming guests;
+	for (int i = 0; i < 17; ++i)
+		assert(guests.GuestTransit(75, 13, 140, 28) == 75);
+	assert(guests.GuestTransit(75, 13, 140, 28) == 47);
+	for (int i = 0; i < 18; ++i)
+		assert(guests.GuestTransit(75, 13, 56, 28) == 47);
+	for (int i = 0; i < 36; ++i)
+		guests.GuestTransit(75, 13, 120, 28);
+	assert(guests.GuestTransit(75, 13, 75, 28) == 13);
+	assert(guests.GuestTransit(75, 32, 75, 28) == 32);
+	assert(guests.GuestTransit(140, 13, 150, 28) == 56);
+	assert(guests.GuestTransit(75, 13, 0, 28) == 75);
+	assert(guests.GuestTransit(75, 13, 140, 28) == 75);
+	for (int i = 0; i < 60; ++i)
+		assert(guests.GuestTransit(75, -1, 150, 28) == 75);
+	assert(guests.GuestTransit(75, 13, 140, 28) == 75);
+
+	// Once both guests have ample room, drop the last spare frame
+	// promptly. Minor ping variation must not throw away the history.
+	C4ControlTiming nearby;
+	for (int i = 0; i < 125; ++i)
+		nearby.Update(nearby.GuestTransit(75, 13, 135, 28), 100 + i * 28, false, 28, 1);
+	assert(nearby.PreSend() == 1); // GuestTransit has settled on the player route
+	assert(nearby.GuestTransit(38, 13, 110, 28) == 13);
+	assert(nearby.GuestTransit(75, -1, 150, 28) == 75);
+	nearby.Update(75, 3750, false, 28, 1);
+	assert(nearby.PreSend() >= 3);
+	assert(nearby.InputDelayMs(28) == 0);
+
+	// With a long connection to the server one guest may be several
+	// turns behind the other at startup. Smooth the adjustment before
+	// a shorter input queue can block the other machines.
+	C4ControlTiming behind;
+	behind.Update(132, 0, false, 28, 1);
+	assert(!behind.TakeCatchUp(28, 100));
+	for (int step = 1; step <= 3; ++step)
+	{
+		for (int i = 0; i < 18; ++i)
+			behind.GuestTransit(132, 13, 135, 28);
+		assert(!behind.TakeCatchUp(28, 41));
+		for (int i = 0; i < 28; ++i)
+			assert(behind.TakeCatchUp(28, 42));
+		assert(!behind.TakeCatchUp(28, 100));
+	}
+	for (int i = 0; i < 100; ++i)
+		behind.GuestTransit(132, 13, 135, 28);
+	assert(!behind.TakeCatchUp(28, 100));
+	behind.GuestTransit(132, 13, 0, 28);
+	for (int i = 0; i < 18; ++i)
+		behind.GuestTransit(132, 13, 135, 28);
+	assert(behind.TakeCatchUp(28, 42));
+	behind.GuestTransit(132, -1, 0, 28);
+	assert(!behind.TakeCatchUp(28, 100));
+
+	// A temporary relay takes two legs to the server. Restore the
+	// steps borrowed from its early controls before the usual cap
+	// on a change of route. Still reject extreme late pongs.
+	for (const int after : {150, 5000})
+	{
+		C4ControlTiming takeover;
+		for (int i = 0; i < 250; ++i)
+			takeover.Update(takeover.GuestTransit(75, 13, 135, 28), 100 + i * 28, false, 28, 1);
+		assert(takeover.PreSend() == 1);
+		takeover.ChangeRoute();
+		takeover.Update(takeover.GuestTransit(after, -1, 0, 28), 7500, true, 28, 1);
+		assert(takeover.PreSend() == 6);
+	}
+
+	// A single repaired server turn can also hold up the pong.
+	// Return to the usual budget through the normal jitter filter
+	// without treating this as a change of route. Repeated late
+	// server controls must still get additional lead promptly.
+	C4ControlTiming repaired;
+	for (int i = 0; i < 250; ++i)
+		repaired.Update(repaired.GuestTransit(75, 13, 135, 28), 100 + i * 28, false, 28, 1);
+	assert(repaired.PreSend() == 1);
+	repaired.Update(repaired.GuestTransit(167, 13, -17, 28), 7117, true, 28, 1);
+	assert(repaired.PreSend() <= 2);
+	repaired.Update(repaired.GuestTransit(75, 13, -17, 28), 7145, true, 28, 1);
+	assert(repaired.PreSend() >= 3);
+
 	// A stalled direct peer can be bypassed via the host. Ordinary
 	// repairs get the first chance. One outage must not cause a request
 	// per frame or permanently turn on the extra stream of controls.
@@ -118,37 +201,66 @@ int main()
 	// Only catch up during the first few direct ticks with spare time.
 	C4ControlTiming phase;
 	for (int i = 0; i < 80; ++i) phase.Update(70, i * 28, false, 28, 1);
-	assert(!phase.CanCatchUp(28, 56));
+	assert(!phase.TakeCatchUp(28, 56));
 	phase.HostReplay();
-	assert(!phase.CanCatchUp(28, 56));
+	assert(!phase.TakeCatchUp(28, 56));
 	for (int i = 80; i < 86; ++i) phase.Update(70, i * 28, false, 28, 1);
-	assert(!phase.CanCatchUp(28, 27));
-	assert(!phase.CanCatchUp(28, -10));
-	assert(phase.CanCatchUp(28, 28));
+	assert(!phase.TakeCatchUp(28, 27));
+	assert(!phase.TakeCatchUp(28, -10));
+	assert(phase.TakeCatchUp(28, 28));
 	for (int i = 86; i < 114; ++i) phase.Update(70, i * 28, false, 28, 1);
-	assert(!phase.CanCatchUp(28, 56));
+	assert(!phase.TakeCatchUp(28, 56));
 
 	// A server with no local player can send its own controls early,
 	// leaving a round trip for a repair before other peers need them.
+	using Server = C4ControlTiming::Server;
 	C4ControlTiming player, server, localServer, farServer;
 	player.Update(35, 100, false, 28, 1);
-	server.Update(35, 100, false, 28, 1, 0, true);
-	localServer.Update(2, 100, false, 28, 1, 0, true);
-	farServer.Update(400, 100, false, 28, 1, 0, true);
+	server.Update(35, 100, false, 28, 1, 0, Server::Direct);
+	localServer.Update(2, 100, false, 28, 1, 0, Server::DirectPair);
+	farServer.Update(400, 100, false, 28, 1, 0, Server::DirectPair);
 	assert(player.PreSend() == 2);
 	// Do not send all extra controls in the startup burst.
 	assert(server.PreSend() == 2);
 	for (int i = 1; i <= 30; ++i)
 	{
 		const int before = server.PreSend();
-		server.Update(35, 100 + 28 * i, false, 28, 1, 0, true);
+		server.Update(35, 100 + 28 * i, false, 28, 1, 0, Server::Direct);
 		assert(server.PreSend() <= before + 1);
 	}
 	assert(server.PreSend() == 6);
+	// A distant non-playing host needs more time once the two
+	// direct guests can run ahead of it. Keep group limits intact.
+	C4ControlTiming pairServer, usualServer;
+	for (int i = 0; i < 80; ++i)
+	{
+		const int before = pairServer.PreSend();
+		pairServer.Update(75, 100 + 28 * i, false, 28, 1, 0, Server::DirectPair);
+		usualServer.Update(75, 100 + 28 * i, false, 28, 1, 0, Server::Direct);
+		if (i) assert(pairServer.PreSend() <= before + 1);
+		if (i < 20) assert(pairServer.PreSend() == usualServer.PreSend());
+	}
+	assert(pairServer.PreSend() == 11);
+	assert(usualServer.PreSend() == 7);
+	// A third player joins. Transition back to the group limit.
+	for (int i = 80; i < 300; ++i)
+		pairServer.Update(75, 100 + 28 * i, false, 28, 1, 0, Server::Direct);
+	assert(pairServer.PreSend() == usualServer.PreSend());
+
+	// Both players are several steps ahead of a non-playing host.
+	// Recover its clock only while it has controls to spare.
+	assert(!server.TakeCatchUp(28, 56));
+	assert(!server.TakeCatchUp(28, 56, Server::Direct));
+	assert(!player.TakeCatchUp(28, 56, Server::DirectPair));
+	assert(!server.TakeCatchUp(28, 55, Server::DirectPair));
+	assert(server.TakeCatchUp(28, 56, Server::DirectPair));
 	assert(server.AverageUs() == player.AverageUs());
 	C4ControlTiming batched, custom;
-	batched.Update(35, 100, false, 28, 2, 0, true);
-	custom.Update(35, 100, false, 28, 1, 40, true);
+	for (int i = 0; i < 64; ++i)
+	{
+		batched.Update(35, 100 + 56 * i, false, 28, 2, 0, Server::DirectPair);
+		custom.Update(35, 100 + 28 * i, false, 28, 1, 40, Server::DirectPair);
+	}
 	assert(batched.PreSend() == 2);
 	assert(custom.PreSend() == 2);
 	assert(localServer.PreSend() == 1);

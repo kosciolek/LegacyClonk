@@ -24,6 +24,7 @@ DEFAULT_CASES = {
 CASES = {
     **DEFAULT_CASES,
     "server-join": ("--server --link 70 0 0 --route Host Client2 260 0 0 --route Client Client2 25 0 0", 220, 235),
+    "distant-server": ("--server --link 150 15 0 --route Client Client2 25 3 0 --max-input-remote-ms 110", 90, 100),
     "server-outage": ("--server --profile peer-outage", 150, 180),
     "group-outage": ("--players 4 --profile peer-outage", 150, 180),
     "server-upload": ("--server --profile peer-outage --uplink 128 100 --max-queue-drops 0", 180, 210),
@@ -47,7 +48,12 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
         p99, gap, hitches = 50, 750, 8
     # A rejected direct callback can recover a few seconds into play.
     # Include the early turns that had to go through the distant host.
-    frames, warmup = (200, 10) if name == "server-join" else (530, 60)
+    frames, warmup = 530, 60
+    if name == "server-join":
+        frames, warmup = 200, 10
+    elif name == "distant-server":
+        # Give both players time to verify the server's early turns.
+        warmup = 180
     args = ["--scenario", "track", "--frames", str(frames), "--warmup", str(warmup), "--seed", str(seed),
             "--max-p99-ms", str(p99), "--max-gap-ms", str(gap), "--max-hitches", str(hitches),
             *options.split()]

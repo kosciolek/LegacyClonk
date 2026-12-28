@@ -39,6 +39,19 @@ class SuiteTests(unittest.TestCase):
         self.assertLess(170, budget)
         self.assertLess(budget, 280)
 
+    def test_distant_server_limits_both_players_after_warmup(self):
+        self.assertNotIn("distant-server", suite.select_cases(None))
+        for sweep in (False, True):
+            args = suite.arguments("distant-server", 23, sweep)
+            self.assertIn("--server", args)
+            self.assertIn("--link 150 15 0", " ".join(args))
+            self.assertIn("--route Client Client2 25 3 0", " ".join(args))
+            self.assertGreaterEqual(int(args[args.index("--warmup") + 1]), 150)
+            self.assertIn("--max-input-remote-ms", args)
+            self.assertLess(float(args[args.index("--max-input-remote-ms") + 1]), 140)
+            local = "--max-input-draw-ms" if sweep else "--max-input-ms"
+            self.assertLess(float(args[args.index(local) + 1]), 110)
+
     def test_recovery_cases_exercise_departures_and_live_links(self):
         for name, profile in [("server-outage", "peer-outage"), ("group-outage", "peer-outage"),
                               ("server-exit", "leave-input"), ("group-exit", "leave")]:

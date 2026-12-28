@@ -160,6 +160,7 @@ public:
 
 protected:
 	bool CanSamplePlayerInput() const;
+	bool HasTwoPlayerUDP() const;
 	bool MissingDirectControl(int32_t tick);
 
 	// clients

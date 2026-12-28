@@ -227,7 +227,7 @@ With the direct connection blocked for the first 25 seconds, the first direct co
 
 When all guests send each other controls directly, a separate server can give its own packets more time to recover. Each guest's regular forwarding request tells the server whether another recipient needs a copy. The server checks every active guest before increasing its lead. Emergency replay on an established direct route can still share this connection. Forwarding shares an ordered connection with those packets, so an early server control could still block a later player input.
 
-The server allows one way to deliver the packet, a round trip to request and deliver a repair, and two steps to notice a gap and handle reordering. It adds at most one step per 125 ms during the first half second and stops at four extra steps or 15 total. This uses the existing protocol. The steady packet rate stays the same. A server command in the normal control queue can take up to 112 ms longer at the usual step length. Player input keeps its own timing. If a route or role changes, the usual lead reduction rules shed spare steps.
+The server allows one way to deliver the packet, a round trip to request and deliver a repair, and two steps to notice a gap and handle reordering. The original allowance below adds one step per 125 ms up to four extra steps or 15 total. Two directly connected guests can now use a larger allowance as described in the next section. This uses the existing protocol. The steady packet rate stays the same. A server command in the normal control queue can take up to 112 ms longer at the usual step length. Player input keeps its own timing. If a route or role changes, the usual lead reduction rules shed spare steps.
 
 This applies to a host without a local player, at least two players, decentralized rate 1 at the default speed and an estimated transit time above half a step. In the 70 ms tests, the host typically sent six steps ahead with direct controls and two while forwarding. Check the lead in the server's timeline. On direct connections the players usually stayed two steps ahead.
 
@@ -243,6 +243,41 @@ Here each column gives the worse playing guest per run, averaged over seeds 7, 2
 | Four guests | `control-loss` | 7.25 → 6.25 | 316 → 265 ms | 136 → 135 ms | 109 → 103 ms |
 
 The strongest result is for a lost server turn and a lost request to resend it. Ordinary player packets can still arrive late. Random loss can affect different packets across builds. On a constrained 64 kbit/s upload with 2% control loss and seed 23, backup traffic filled the queue in both runs. The worst machine's extra time in hitches rose from 10.0 to 12.9 seconds. Test upload pressure separately.
+
+### When the players are closer to each other than to the server
+
+Two players can exchange controls in much less time than it takes to reach the server. They used to queue input for the slower journey too. A non-playing server can instead consume their controls later while still supplying its own turns well ahead. All three machines still execute every turn in order. This applies only to decentralized rate 1 at standard speed with two players on distinct guests and measured UDP connections.
+
+A guest first needs at least a step of difference in estimated travel time and three steps of spare time on incoming server controls. Every half second of that headroom can shorten the transit budget by another step, up to three. The direct player connection sets the lower bound. If a server turn is less than a step early or the player route changes, the guest stops using this allowance. The ordinary timing filter absorbs a single late server sample.
+
+For this pair the server can add up to eight steps to its own lead over the first second, still capped at 15 total. This can delay a queued administrative command by up to 224 ms over a normal player queue, 112 ms more than the previous limit. On macOS and Linux the server can bring the next step forward by 1 ms when all controls are at least two steps early. The guest with a longer route to the server can also start several steps behind the other guest. While shortening the queue it can gain 1 ms per step, up to 84 ms in total at normal speed. It needs all inputs at least a step and a half early and more than a single step of lead. Windows keeps its periodic timer.
+
+Group games retain the four-step limit. Forwarded player traffic keeps its regular timing.
+
+```sh
+python3 -B tests/network/netbench.py --scenario track --sweep-keys --server \
+  --link 150 15 0 --route Client Client2 25 3 0 \
+  --seed 7 --frames 1050 --warmup 60 --out /tmp/lc-distant
+```
+
+The table averages three Track matches per build on macOS with a standalone host. Use seeds 7, 19 and 83 and the links shown below. Times are milliseconds. Each link gives the RTT and the amount of jitter in either direction. Player columns use the higher result of the two guests in each match. Walking measures a press to the first pixel of local motion. Remote input ends at execution on the other player. Step lag measures the delay behind the earliest machine.
+
+| Server links | Player link | P95 walk | P95 remote input | Player hitches | P95 player lag | P95 server lag | Server hitches |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 150 ±15 | 25 ±3 | 150 → 89 | 126 → 60 | 0 → 0 | 6 → 4 | 21 → 75 | 0 → 0 |
+| 110 ±9 | 50 ±6 | 126 → 99 | 106 → 70 | 0 → 0 | 10 → 4 | 13 → 35 | 0 → 0 |
+| 190 ±18 | 35 ±4 | 167 → 99 | 148 → 70 | 0 → 0 | 11 → 5 | 26 → 94 | 0 → 0 |
+| 100 ±8 and 170 ±15 | 75 ±7 | 156 → 125 | 130 → 94 | 0.3 → 0 | 36 → 13 | 43 → 64 | 0.3 → 0 |
+| 70 ±7 | 70 ±7 | 109 → 109 | 81 → 80 | 0 → 0 | 5 → 4 | 4 → 4 | 0 → 0 |
+| 70 ±7 | Via server | 152 → 161 | 126 → 133 | 0 → 0 | 44 → 42 | 0 → 0 | 0 → 0 |
+
+The apparent slowdown on the forwarded route did not repeat. In a separate set of nine matches per build at 70 ms through the server, average P95 walking response changed from 154.8 to 153.3 ms. Remote execution changed from 126.4 to 127.9 ms. There were no hitches. These used seeds 7, 19, 83, 23, 47, 105, 5, 79 and 177, alternating which build ran first. Both versions use the full two-leg estimate on this route.
+
+In nine matches per build using the same seeds, 150 and 25 ms links and a longer 180-step warmup, we dropped 2% of packets at random on all three links. Mean P95 walking response changed from 161 to 112 ms. The average hitch count on the worse guest was 3.1 before and 2.4 after. Extra time in these pauses per 1,050 steps went from 202 to 148 ms on the worse guest and from 145 to 414 ms on the non-playing server. P95 execution on the other player improved from 181 to 84 ms.
+
+With the same nine seeds, dropping only 2% of original controls using `--profile control-loss` changed P95 walking response from 158 to 91 ms and extra time in the worse guest's pauses from 115 to 91 ms. The host spent 73 and 119 ms extra respectively. For that profile use `--route Host Client 150 15 0 --route Host Client2 150 15 0` in place of `--link` and retain the player route. With 0.5% random loss on the server links alone, three matches per build gave 157 and 94 ms for P95 walking response.
+
+Use `python3 -B tests/network/suite.py --case distant-server` for the stable part of this match with no loss. It measures 530 steps after 180 warmup steps. The P95 limits are 90 ms for input execution or 100 ms for the first draw with `--sweep-keys`. Both variants also check the other player's execution against a 110 ms limit.
 
 ### Connecting guests with different pings
 
@@ -591,7 +626,7 @@ By default the [suite](suite.py) runs eight Track games sequentially. Four use t
 
 The console and top-level `summary.json` show the worst peer for each metric. Start with a failing case's `report.html` or open `comparison/report.html` inside the case to align the two runs by game frame. Each case has an input latency budget. The P99 step budget is 38 ms with at most two hitches per peer, or 45 ms and ten hitches under loss. Even a single gap over 200 ms fails a run, with a higher limit of 500 ms in the loss case. The windowed suite also requires at least 55 draws with movement per second on every playing machine. The command exits unsuccessfully if any case fails, even when it still produced a report. A comparison is for inspection and does not change the budgets.
 
-Use `--case` to rerun a single failure or to check a particular setup. You can compare against any earlier suite containing the selected cases. Repeating a case name runs it once. The optional [server-join test](#connecting-guests-with-different-pings) checks the first seconds of play with unequal pings to the server.
+Use `--case` to rerun a single failure or to check a particular setup. You can compare against any earlier suite containing the selected cases. Repeating a case name runs it once. The optional [server-join test](#connecting-guests-with-different-pings) checks the first seconds of play with unequal pings to the server. The [distant-server test](#when-the-players-are-closer-to-each-other-than-to-the-server) checks local and remote input after the players have settled on a shorter direct route.
 
 ```sh
 python3 -B tests/network/suite.py --case server --case server-relay --sweep-keys

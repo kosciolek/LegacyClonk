@@ -77,9 +77,42 @@ class C4ControlTiming
 public:
 	static constexpr int MaxPreSend = 15;
 	static constexpr int OverflowLimit = 3;
+	// Non-playing servers can queue their own turns early when the
+	// players exchange controls directly. Never extend a shared relay.
+	enum class Server { None, Direct, DirectPair };
 
 	int PreSend() const { return preSend; }
 	int AverageUs() const { return std::max(0, averageUs); }
+
+	// The non-playing server can run a little behind both players if
+	// its own controls arrive early. Spend at most one more step of
+	// that headroom per half second. Restore the full budget when the
+	// server needs us to catch up or the player route changes.
+	int GuestTransit(int transit, int player, int serverEarlyMs, int frameMs)
+	{
+		if (player < 0 || player + frameMs / 2 > transit || serverEarlyMs < frameMs)
+		{
+			// A late server packet can hold up the pong on the same
+			// route. Leave that sample to the normal jitter filter.
+			if (serverSteps && player < 0)
+			{
+				// Restore the borrowed steps before capping the rise on
+				// a switch to the two-leg route through the server.
+				if (averageUs >= 0)
+					averageUs = std::min(MaxTransitMs * 1000, averageUs + serverSteps * frameMs * 1000);
+				ChangeRoute();
+			}
+			serverSteps = serverStableMs = guestAdvanceMs = 0;
+		}
+		else if (player + frameMs > transit || serverEarlyMs < 3 * frameMs)
+			serverStableMs = 0;
+		else if ((serverStableMs += frameMs) >= 500)
+		{
+			serverSteps = std::min(serverSteps + 1, 3);
+			serverStableMs = 0;
+		}
+		return std::max(player, transit - serverSteps * frameMs);
+	}
 
 	// Only spend slack from a stable, known path. Leave room for
 	// jitter and timer overhead. Never schedule a send later than
@@ -143,13 +176,26 @@ public:
 	// old controls. Start measuring recovery from the last use of help.
 	void HostReplay() { sinceReplayMs = 0; }
 
-	bool CanCatchUp(int frameMs, int earlyMs) const
+	bool TakeCatchUp(int frameMs, int earlyMs, Server server = Server::None)
 	{
+		// The longer path to the host can leave one guest several
+		// steps behind. Recover at most the time we are taking out
+		// of its input queue, one millisecond at a time. Stop while
+		// there is still a full step and a half to spare.
+		if (guestAdvanceMs < serverSteps * frameMs && preSend > 1 && earlyMs >= frameMs + frameMs / 2)
+		{
+			++guestAdvanceMs;
+			return true;
+		}
+		// After a delayed repair, both guests may be feeding a
+		// non-playing host many steps ahead. Recover slowly until
+		// their packets are less than two steps early again.
+		if (server == Server::DirectPair && serverMs >= 500 && earlyMs >= 2 * frameMs) return true;
 		return sinceReplayMs >= DirectMs && sinceReplayMs < 900 && preSend > 1 && earlyMs >= frameMs;
 	}
 
 	void Update(int transitMs, std::uint32_t readyAt, bool late, int frameMs, int controlRate,
-	            int targetFPS = 0, bool nonPlayingHost = false)
+	            int targetFPS = 0, Server server = Server::None)
 	{
 		const int intervalMs = frameMs * controlRate;
 		const bool returning = sinceReplayMs >= DirectMs && sinceReplayMs < RecoveryMs;
@@ -172,7 +218,7 @@ public:
 		// time. A missing ping (-1) and a valid zero-ms LAN reply differ.
 		if (transitMs >= 0)
 		{
-			const int sample = std::min(transitMs, 15000) * 1000;
+			const int sample = std::min(transitMs, MaxTransitMs) * 1000;
 			if (averageUs < 0)
 				averageUs = sample;
 			else if (!lastInterval)
@@ -190,7 +236,8 @@ public:
 				// route returns. Keep responding to real deadline misses.
 				const bool stale = returning && !late && sample > averageUs + frameMs * 1000;
 				const int delta = stale ? 0 : std::min(sample - averageUs, frameMs * 1000);
-				const int smoothingMs = returning ? 250 : delta < -frameMs * 1000 ? 500 : 2000;
+				const bool faster = returning || (serverSteps && delta < -frameMs * 250);
+				const int smoothingMs = faster ? 250 : delta < -frameMs * 1000 ? 500 : 2000;
 				averageUs += static_cast<int>(std::int64_t{delta} * intervalMs / (smoothingMs + intervalMs));
 			}
 		}
@@ -226,7 +273,7 @@ public:
 		// can move faster than the normal smoothing allows.
 		if (missScore >= 10 && transitMs > AverageUs() / 1000 + frameMs)
 		{
-			averageUs = std::min(std::min(transitMs, 15000) * 1000, AverageUs() + 2 * frameMs * 1000);
+			averageUs = std::min(std::min(transitMs, MaxTransitMs) * 1000, AverageUs() + 2 * frameMs * 1000);
 			missScore = 0;
 			pairedStalls = false;
 		}
@@ -239,16 +286,17 @@ public:
 		const int marginUs = std::max(jitterUs - 1000, correction);
 		const int budgetUs = AverageUs() + marginUs;
 		int target = std::clamp((budgetUs + frameUs - 1) / frameUs, 1, MaxPreSend);
-		if (nonPlayingHost && !targetFPS && controlRate == 1 && AverageUs() > frameUs / 2)
+		if (server != Server::None && !targetFPS && controlRate == 1 && AverageUs() > frameUs / 2)
 		{
 			// A non-playing host has no player input to hold back. Give
 			// its own stream time for the next control to expose a loss,
 			// reordering and a round-trip repair. Bound the extra delay
 			// for administrative commands that also use this queue.
 			const int repairUs = 3 * AverageUs() + 2 * frameUs;
-			// Spread the increase over the first half second so the
-			// extra sends do not compete with the initial game state.
-			serverMs = std::min(500, serverMs + intervalMs);
+			// Ramp up gradually. Two guests running ahead of the
+			// host can consume several steps of this repair budget.
+			const int maxExtraSteps = server == Server::DirectPair ? 8 : 4;
+			serverMs = std::min(maxExtraSteps * 125, serverMs + intervalMs);
 			const int limit = std::min(target + serverMs / 125, MaxPreSend);
 			target = std::clamp((repairUs + frameUs - 1) / frameUs, target, limit);
 		}
@@ -265,7 +313,7 @@ public:
 			// but require sustained room before removing the final cushion.
 			stableMs += intervalMs;
 			const bool spare = budgetUs + frameUs / 3 <= (preSend - 1) * frameUs;
-			const int settleMs = preSend > target + 1 ? 300 : returning && spare ? 500 : 4000;
+			const int settleMs = preSend > target + 1 ? 300 : (returning || serverSteps) && spare ? 500 : 4000;
 			if (stableMs >= settleMs)
 			{
 				--preSend;
@@ -282,12 +330,14 @@ public:
 	}
 
 private:
+	static constexpr int MaxTransitMs = 15000;
 	static constexpr int DispatchMs = 5;
 	static constexpr int DirectMs = 150, RecoveryMs = 3500;
 	int sinceReplayMs{RecoveryMs};
 	std::optional<std::uint32_t> inputDeadline;
 	int preSend{1}, averageUs{-1}, jitterUs{0};
 	int cleanMs{0};
+	int serverSteps{0}, serverStableMs{0}, guestAdvanceMs{0};
 	int serverMs{0};
 	bool routeCushion{false};
 	int lastInterval{0}, missScore{0}, stableMs{0}, stallMemoryMs{0};
