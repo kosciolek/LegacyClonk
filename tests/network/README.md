@@ -215,6 +215,23 @@ These are paired Track runs with host forwarding, 2% independent loss, 70 ms RTT
 
 These runs measure busy forwarding links. Direct links carry fewer messages and can still lose the first packet before protection starts. In one four-player direct comparison with seed 23, the worst player had 10 hitches before and 14 after. When packet counts change, even the same seed drops different controls. Repeat across seeds and check the number of unprotected losses.
 
+### Smaller controls for group forwarding
+
+The host already chooses each destination separately. A control contains its sender and turn, so the host can send it directly to each selected guest. Previously it wrapped the control in another packet with the entire recipient list when there were at least three recipients. Sending to one or two recipients already used the plain control. This change uses the same packet types and leaves other messages alone.
+
+On Track with `--via-host --server --profile wan --frames 530 --warmup 60 --seed 23`, four guests with `--sweep-keys` reduced server upload from 778 to 725 kB. Eight headless guests reduced it from 3,190 to 2,809 kB. The relay counted IPv6 and UDP headers, startup and shutdown. None of those four games had a hitch.
+
+These are headless `--profile control-loss` runs with the same scenario and frame counts. Values are means across seeds 7, 19, 23 and 83 of the worst playing machine in each run. Upload includes the whole host process. The limited case uses `--uplink 560 100`.
+
+| Players and host | Upload (kB) | Hitches | Extra time in hitches (ms) | P95 queued input (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 4 plus server | 1,343 → 1,282 | 21 → 18.5 | 857 → 711 | 193 → 180 |
+| 4 plus server, limited | 1,367 → 1,283 | 25.25 → 15.75 | 1,356 → 713 | 244 → 212 |
+| 8 including host | 3,527 → 3,260 | 45.75 → 45 | 1,745 → 1,779 | 251 → 241 |
+| 8 plus server | 4,410 → 4,010 | 41.25 → 39.75 | 1,760 → 1,704 | 243 → 245 |
+
+With four guests and the upload limit, average P95 queue delay fell from 38 to 16 ms. Smaller packets let the byte budget cover more controls. This can increase the datagram count on lossy links. With eight players, the clear gain is bandwidth. The number and duration of pauses varied by run, including three seeds with more pauses on a playing host. A short queue can still fill during startup.
+
 ### Protecting both directions after a loss
 
 The first request for a single missing fragment can activate protection in the return direction too. It must survive the 12 ms reorder window, have at most three outstanding incoming fragments and be eligible for a quick retry. Larger gaps, repeated requests and a gap immediately after a fragmented packet cannot activate the reverse path. Both directions use the same local loss history. In a trial with separate eight-second windows, the second wave of uncovered losses raised P95 input delay on several direct connections.
@@ -545,9 +562,9 @@ python3 -B tests/network/netbench.py --server --scenario track --burst-ms 16 \
 
 Repeat earlier forwarded runs of these four profiles before comparing results. A forwarding host can send multiple players' packets each turn. Counting them toward the trigger moved a test loss to tick 37 with two guests and tick 25 with four players including the host. Both fell in warmup. The comparison tool checks `host_fault_clock` to catch this mismatch.
 
-Use `control-loss` to compare recovery policies. The relay counts original control packets in each direction on each link. This includes the small guest forwarding requests and the server's broadcast envelope when forwarding one control to three guests. With the same seed it drops the same control numbers even when one build sends more acknowledgments or extra copies. The numbers refer to transmission order. A forwarding host can send several players' controls in one step and the order can change. Background traffic, backups and repairs all get through unless an upload limit drops them. Also test `loss`, where any datagram can disappear.
+Use `control-loss` to compare recovery policies. The relay counts original control packets in each direction on each link. This includes the small guest forwarding requests and, for earlier builds, the server's broadcast envelope around a control. With the same seed it drops the same control numbers even when one build sends more acknowledgments or extra copies. The numbers refer to transmission order. A forwarding host can send several players' controls in one step and the order can change. Background traffic, backups and repairs all get through unless an upload limit drops them. Also test `loss`, where any datagram can disappear.
 
-Use `--players 4 --server --via-host` to exercise the broadcast path in [the forwarding code](../../src/C4Network2IO.cpp). It requires five processes. The `packet_types` counts in `summary.json` include the guest requests (`0x4`), server broadcasts (`0x5`) and ordinary controls (`0x40`). With at most two recipients the host sends the inner control directly.
+Use `--players 4 --server --via-host` to exercise [forwarding to multiple guests](../../src/C4Network2IO.cpp). It requires five processes. The `packet_types` counts in `summary.json` include the guest requests (`0x4`), server broadcasts (`0x5`) and ordinary controls (`0x40`). The server now sends the inner control directly to each selected connection even with three or more recipients. Other messages can still use the broadcast envelope.
 
 For a custom connection, use `--link RTT_MS JITTER_MS LOSS_PCT` in place of a preset. The relay halves the round trip, varies each direction independently by up to the jitter value and drops packets at the requested percentage. A jitter value larger than half the round trip would give negative delays. This example reproduces the 50 ms row of the two-player table with 19–31 ms each way and no loss.
 

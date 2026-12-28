@@ -1090,17 +1090,18 @@ void C4Network2IO::HandleFwdReq(const C4PacketFwd &rFwd, C4Network2IOConnection 
 						nFwd.AddClient(iClientID);
 	// A guest always sends its own decentralized control to the host
 	// in a forward request, including when it reached every peer.
-	if (rFwd.getData().getStatus() == PID_Control)
+	const bool control = rFwd.getData().getStatus() == PID_Control;
+	if (control)
 		pBy->directControls = nFwd.getClientCnt() == 0;
-	// check count (hardcoded: broadcast for > 2 clients)
-	if (nFwd.getClientCnt() <= 2)
+	// Broadcast currently sends a separate packet per connection.
+	// Each control already identifies its sender, so send it directly
+	// to each selected peer without another copy of the recipient list.
+	if (control || nFwd.getClientCnt() <= 2)
 	{
-		C4NetIOPacket Tmp = rFwd.getData();
-		C4NetIOPacket Pkt = Tmp.getRef();
 		for (int i = 0; i < nFwd.getClientCnt(); i++)
 			if ((pConn = GetMsgConnection(nFwd.getClient(i))))
 			{
-				pConn->Send(Pkt);
+				pConn->Send(rFwd.getData());
 				pConn->DelRef();
 			}
 	}
