@@ -126,6 +126,7 @@ public:
 	bool OpenSystemGroup() { return SystemGroup.IsOpen() || SystemGroup.Open(C4CFN_System); }
 	void DoSec1Timers();
 	void SetGameTickDelay(int iDelay);
+	void CatchUpOneMillisecond();
 	bool SetResolution(int32_t iNewResX, int32_t iNewResY);
 	bool SetGameFont(const char *szFontFace, int32_t iFontSize);
 

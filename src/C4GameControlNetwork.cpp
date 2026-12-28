@@ -584,6 +584,13 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	// Ignore small timer/scheduler discrepancies when counting missed deadlines.
 	const bool late = iWaitStart != -1 && static_cast<std::int32_t>(ready - iWaitStart) > 3;
 	const int transit = paths.Transit(centralClient);
+	if (usedRelay) timing.HostReplay();
+	// Dropping the extra lead all at once can make the host wait a
+	// whole step for us. Recover a little clock skew first, while all
+	// controls are at least one step early.
+	if (iWaitStart != -1 && iTargetFPS == DefaultTargetFPS && pParent->ControlRate == 1 &&
+	    timing.CanCatchUp(Application.iGameTickDelay, static_cast<std::int32_t>(iWaitStart - ready)))
+		Application.CatchUpOneMillisecond();
 	timing.Update(transit, ready, late,
 		Application.iGameTickDelay, pParent->ControlRate, iTargetFPS == DefaultTargetFPS ? 0 : iTargetFPS);
 	if (usedRelay && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Assist();

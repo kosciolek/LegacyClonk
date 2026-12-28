@@ -270,6 +270,24 @@ These are averages of the worst result per match in `--profile peer-outage`, Tra
 
 Use seeds 7, 13, 19, 23 and 83 for two guests, 19, 23 and 83 for the windowed run, 7, 19, 23 and 83 for four players, and 19 and 23 for four guests. The windowed run used `--sweep-keys` and measures to the first completed draw. The other rows measure from queuing to execution. The initial pause for two guests was still around 275 ms. The change mainly removes smaller pauses that followed it. Taking the longer route into account immediately can also make a few controls wait longer in the queue.
 
+### Returning to direct controls
+
+The direct connection can take a few seconds to deliver everything queued during a failure. The first ping replies can reflect that backlog even when fresh inputs are already reaching the game on time. In ten Track runs the first two seconds back on the direct connection included one-way estimates of 1,090–1,807 ms on 70 ms RTT links.
+
+The game now tracks the last step that actually needed the host's help. After 150 ms without another replay it discounts unusually slow replies while meeting deadlines. For the next few seconds it smooths fresh estimates over 250 ms. After at least half a second of headroom it can release the last extra step when it has a third of a step to spare. Late inputs still count against this decision. Normal timing rules resume 3.5 seconds after the last replay.
+
+Players using the host can also fall a step behind everyone else. Immediately shortening their input queues can make an unaffected player wait for them. On macOS and Linux, a wakeup for a late input restarts the simulation timer from that instant. At rate 1 the recovering clients can bring the next update forward by 1 ms when all controls are at least a step early. This is limited to the first 900 ms after assistance and leaves simulation time unchanged. The periodic Windows timer keeps its existing schedule.
+
+These are averages from Track with `--profile peer-outage --frames 640 --warmup 60`. Both versions have temporary host replay and paced repairs. The first two rows use seeds 7, 19, 23 and 83. The last uses 7 and 23. Recovery starts at the last assisted step on either interrupted guest. Time to normal counts steps until both guests held a two-step lead or less for at least 18 steps, converted at 28 ms per step. Input averages cover commands on those guests in the first 180 steps of recovery.
+
+| Match | Time to normal before → after | Mean input delay | What was timed |
+| --- | ---: | ---: | --- |
+| Two guests on a standalone server | 7.32 → 1.62 s | 103 → 76 ms | SDL event to first draw, `--sweep-keys` |
+| Four players including the host | 6.85 → 1.23 s | 93 → 64 ms | Queue to execution |
+| Four guests on a standalone server | 7.39 → 1.37 s | 93 → 64 ms | Queue to execution |
+
+All ten updated matches had hitches on the initial failure but none after assistance ended. With the quicker estimator alone, the four-player tests still saw a short pause after the handover. These results apply to the tested links. If a route remains slow or erratic the lead can stay higher. In eleven more tests with different routes, upload limits or control rates, two still had short pauses on the way back. One rate 2 host had a 49 ms step and one of four guests at 192 kbit/s had a 46 ms step.
+
 ### Leaving a match
 
 A guest sends a final message on its ordered connection and closes UDP. When both packets left less than a millisecond apart, one short interruption could lose them together. The server would wait for its 30-second ping timeout, even if the guest had closed TCP cleanly. The departing guest now notifies both connections before closing either, allowing 32 ms between the message and the UDP close. This adds no packets. A host removing a player never sleeps for this.

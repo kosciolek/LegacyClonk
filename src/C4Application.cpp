@@ -554,6 +554,17 @@ void C4Application::DoSec1Timers()
 	}
 }
 
+void C4Application::CatchUpOneMillisecond()
+{
+#ifndef _WIN32
+	// NextTick resets the Unix schedule to the wake-up time. On
+	// Windows the periodic timer keeps its original cadence. Stay
+	// in the current second to avoid a second Sec1Timer callback.
+	if (!iExtraGameTickDelay && LastExecute.tv_usec >= 1000)
+		LastExecute.tv_usec -= 1000;
+#endif
+}
+
 void C4Application::SetGameTickDelay(int iDelay)
 {
 	// Remember delay

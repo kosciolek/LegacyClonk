@@ -127,9 +127,20 @@ public:
 		cleanMs = stableMs = lastInterval = 0;
 	}
 
+	// A host replay can outlast the outage while ordered UDP drains
+	// old controls. Start measuring recovery from the last use of help.
+	void HostReplay() { sinceReplayMs = 0; }
+
+	bool CanCatchUp(int frameMs, int earlyMs) const
+	{
+		return sinceReplayMs >= DirectMs && sinceReplayMs < 900 && preSend > 1 && earlyMs >= frameMs;
+	}
+
 	void Update(int transitMs, std::uint32_t readyAt, bool late, int frameMs, int controlRate, int targetFPS = 0)
 	{
 		const int intervalMs = frameMs * controlRate;
+		const bool returning = sinceReplayMs >= DirectMs && sinceReplayMs < RecoveryMs;
+		sinceReplayMs = std::min(RecoveryMs, sinceReplayMs + intervalMs);
 		const int previousLead = preSend;
 		// Once measured, a connection always has a ping. Losing that
 		// sample means a different path is taking over. Keep the existing
@@ -162,8 +173,11 @@ public:
 			{
 				// A pong stuck behind a lost packet can be hundreds of ms
 				// late. Limit how far one such sample can push the estimate.
-				const int delta = std::min(sample - averageUs, frameMs * 1000);
-				const int smoothingMs = delta < -frameMs * 1000 ? 500 : 2000;
+				// Old pongs can take seconds to drain when a direct
+				// route returns. Keep responding to real deadline misses.
+				const bool stale = returning && !late && sample > averageUs + frameMs * 1000;
+				const int delta = stale ? 0 : std::min(sample - averageUs, frameMs * 1000);
+				const int smoothingMs = returning ? 250 : delta < -frameMs * 1000 ? 500 : 2000;
 				averageUs += static_cast<int>(std::int64_t{delta} * intervalMs / (smoothingMs + intervalMs));
 			}
 		}
@@ -222,7 +236,9 @@ public:
 			// Dropping a frame delays the next send. Shed excess quickly,
 			// but require sustained room before removing the final cushion.
 			stableMs += intervalMs;
-			if (stableMs >= (preSend > target + 1 ? 300 : 4000))
+			const bool spare = budgetUs + frameUs / 3 <= (preSend - 1) * frameUs;
+			const int settleMs = preSend > target + 1 ? 300 : returning && spare ? 500 : 4000;
+			if (stableMs >= settleMs)
 			{
 				--preSend;
 				stableMs = 0;
@@ -239,6 +255,8 @@ public:
 
 private:
 	static constexpr int DispatchMs = 5;
+	static constexpr int DirectMs = 150, RecoveryMs = 3500;
+	int sinceReplayMs{RecoveryMs};
 	std::optional<std::uint32_t> inputDeadline;
 	int preSend{1}, averageUs{-1}, jitterUs{0};
 	int cleanMs{0};

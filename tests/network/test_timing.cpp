@@ -72,6 +72,51 @@ int main()
 	forwarding.OnRequest(wrap + 4000, false);
 	assert(!forwarding.Active(wrap + 4000));
 
+	// A direct link that starts delivering again after a host replay
+	// may return old pongs before its first useful measurement. Once
+	// the shorter path is stable, release the extra step promptly.
+	C4ControlTiming recovered, ordinary, stillRelayed;
+	for (int i = 0; i < 100; ++i)
+	{
+		recovered.HostReplay();
+		recovered.Update(72, i * 28, false, 28, 1);
+		ordinary.Update(72, i * 28, false, 28, 1);
+		stillRelayed.HostReplay();
+		stillRelayed.Update(72, i * 28, false, 28, 1);
+	}
+	assert(recovered.PreSend() == 3 && ordinary.PreSend() == 3);
+	for (int i = 100; i < 135; ++i)
+	{
+		recovered.Update(1250, i * 28, false, 28, 1);
+		assert(recovered.PreSend() == 3);
+	}
+	for (int i = 135; i < 190; ++i)
+	{
+		recovered.Update(36, i * 28, false, 28, 1);
+		ordinary.Update(36, (i - 35) * 28, false, 28, 1);
+		stillRelayed.HostReplay();
+		stillRelayed.Update(36, (i - 35) * 28, false, 28, 1);
+	}
+	assert(recovered.PreSend() == 2);
+	assert(ordinary.PreSend() == 3 && stillRelayed.PreSend() == 3);
+	// A genuinely slower replacement still has to raise the lead.
+	for (int i = 190; i < 198; ++i) recovered.Update(130, i * 28, true, 28, 1);
+	assert(recovered.PreSend() >= 4);
+
+	// A guest using the relay can end up a step behind the host.
+	// Only catch up during the first few direct ticks with spare time.
+	C4ControlTiming phase;
+	for (int i = 0; i < 80; ++i) phase.Update(70, i * 28, false, 28, 1);
+	assert(!phase.CanCatchUp(28, 56));
+	phase.HostReplay();
+	assert(!phase.CanCatchUp(28, 56));
+	for (int i = 80; i < 86; ++i) phase.Update(70, i * 28, false, 28, 1);
+	assert(!phase.CanCatchUp(28, 27));
+	assert(!phase.CanCatchUp(28, -10));
+	assert(phase.CanCatchUp(28, 28));
+	for (int i = 86; i < 114; ++i) phase.Update(70, i * 28, false, 28, 1);
+	assert(!phase.CanCatchUp(28, 56));
+
 	C4ControlTiming t;
 	std::uint32_t now = 0;
 	auto tick = [&](int transit, int delta = 56, bool late = false)
