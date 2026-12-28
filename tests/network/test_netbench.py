@@ -263,6 +263,31 @@ class LinkTests(unittest.TestCase):
             link.delay_ms(struct.pack("=BIII", 4, 4, 4, 1) + body, False, 6)
             link.validate()
 
+    def test_routes_override_both_directions_and_keep_the_scheduled_fault(self):
+        routes = netbench.route_settings([["Client2", "Client", "170", "3", "0"],
+                                          ["Host", "Client2", "80", "10", ".5"]], netbench.ROLES[:3])
+        self.assertEqual(routes, {"Client-Client2": [170, 3, 0], "Host-Client2": [80, 10, .5]})
+        peer = netbench.Link("peer-outage", 23, trigger=2, route=routes["Client-Client2"])
+        control = struct.pack("=BIIIBB", 4, 1, 1, 2, 0x40, 1)
+        for side in (True, False):
+            self.assertTrue(82 <= peer.delay_ms(control, side, 1) <= 88)
+        self.assertIsNone(peer.delay_ms(struct.pack("=BIIIBB", 4, 2, 2, 2, 0x40, 1), True, 2))
+        normal = netbench.Link("wan", 23, route=routes.get("Host-Client"))
+        self.assertTrue(28 <= normal.delay_ms(b"", True, 2) <= 42)
+        with self.assertRaisesRegex(ValueError, "asymmetric"):
+            netbench.Link("asymmetric", 23, route=[50, 1, 0])
+
+    def test_route_overrides_require_distinct_present_peers_and_valid_values(self):
+        valid = ["Host", "Client", "90", "5", "0"]
+        for rows in [[valid, ["Client", "Host", "70", "3", "1"]],
+                     [["Client", "Client", "5", "0", "0"]],
+                     [["Host", "Client2", "5", "0", "0"]],
+                     [["Host", "Client", "70", "38", "1"]],
+                     [["Host", "Client", "NaN", "0", "0"]],
+                     [["Host", "Client", "a", "0", "0"]]]:
+            with self.assertRaises(ValueError):
+                netbench.route_settings(rows, netbench.ROLES[:2])
+
     def test_custom_profile_matches_round_trip_and_per_direction_jitter(self):
         name, settings = netbench.custom_profile(50, 6, 0)
         self.assertEqual(name, "rtt-50-jitter-6")
@@ -519,6 +544,9 @@ class ComparisonTests(unittest.TestCase):
             compare.check_settings(baseline, dict(baseline, server=True))
         with self.assertRaisesRegex(ValueError, "uplink"):
             compare.check_settings(baseline, dict(baseline, uplink=[256, 100]))
+        compare.check_settings(baseline, dict(baseline, route_links={}))
+        with self.assertRaisesRegex(ValueError, "route_links"):
+            compare.check_settings(baseline, dict(baseline, route_links={"Host-Client": [70, 4, .5]}))
         burst = dict(baseline, profile="burst")
         compare.check_settings(burst, dict(burst, burst_ms=6))
         with self.assertRaisesRegex(ValueError, "burst_ms"):

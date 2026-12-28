@@ -66,6 +66,8 @@ el("title").textContent = profile + " · " + players + " players" + (run.server 
 el("seed").textContent = "Seed " + run.seed;
 el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", size + " frames",
     run.link ? "±" + run.link[1] + " ms one-way jitter, " + run.link[2] + "% loss" : "",
+    ...Object.entries(run.route_links || {}).map(([peers,[rtt,jitter,loss]]) =>
+        peers + " " + rtt + " ms RTT, ±" + jitter + " ms, " + loss + "% loss"),
     run.uplink ? run.uplink[0] + " kbit/s upload per machine, " + run.uplink[1] + " ms queue" : "",
     run.profile === "burst" ? (run.burst_ms ?? 6) + " ms outage every 32 controls" : "",
     run.direct_after ? "Direct connections blocked for " + run.direct_after + " s" : "",

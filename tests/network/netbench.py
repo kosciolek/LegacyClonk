@@ -69,6 +69,19 @@ def custom_profile(rtt, jitter, loss_percent):
     return name, (rtt / 2, jitter, loss_percent / 100)
 
 
+def route_settings(rows, roles):
+    settings = {}
+    for a, b, *values in rows:
+        if a == b or a not in roles or b not in roles:
+            raise ValueError(f"--route needs two distinct peers from {', '.join(roles)}")
+        key = "-".join(sorted((a, b), key=roles.index))
+        if key in settings:
+            raise ValueError(f"duplicate --route for {key}")
+        settings[key] = [float(v) for v in values]
+        custom_profile(*settings[key])  # validate as strictly as --link
+    return settings
+
+
 def route_profile(profile, a, b, last_guest=1):
     if profile == "leave-input":
         return "leave-input" if (a, b) == (1, last_guest) else "wan"
@@ -155,14 +168,16 @@ class UploadQueue:
 
 
 class Link:
-    def __init__(self, profile, seed, trigger=55, direct_after=0, uploads=None, burst_ms=6):
+    def __init__(self, profile, seed, trigger=55, direct_after=0, uploads=None, burst_ms=6, route=None):
         self.profile = profile
         self.uploads = uploads
         self.trigger = trigger
         if profile == "leave-input":
             self.exit_tick = packed_tick(trigger)
             self.impaired_exit = False
-        self.delay, self.jitter, self.loss = PROFILES[profile]
+        self.delay, self.jitter, self.loss = PROFILES[profile] if route is None else custom_profile(*route)[1]
+        if profile == "asymmetric" and self.delay - self.jitter < 25:
+            raise ValueError("--route with asymmetric needs at least 25 ms minimum one-way delay")
         self.rng = random.Random(seed)
         if profile == "control-loss":
             # Separate streams keep the loss schedule independent of
@@ -741,7 +756,8 @@ def run(args, out):
     uploads = [UploadQueue(*args.uplink) for _ in roles] if args.uplink else []
     links = {(a, b): Link(route_profile(args.profile, a, b, len(roles) - 1), args.seed + i, trigger,
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0),
-                          uploads=(uploads[a], uploads[b]) if uploads else None, burst_ms=args.burst_ms)
+                          uploads=(uploads[a], uploads[b]) if uploads else None, burst_ms=args.burst_ms,
+                          route=args.route_links.get(f"{roles[a]}-{roles[b]}"))
              for i, (a, b) in enumerate(itertools.combinations(range(len(roles)), 2))}
     received, stale_requests, blocked = play(args, out, roles, links)
     if args.profile == "stale" and not stale_requests:
@@ -791,7 +807,8 @@ def run(args, out):
     if args.render and not all(stats[r]["present_fps"] for r in playing):
         raise ValueError("no rendered frame timings")
     result = dict(profile=args.profile, link=args.link, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
-                  uplink=args.uplink, uploads={role: q.stats() for role, q in zip(roles, uploads)},
+                  route_links=args.route_links, uplink=args.uplink,
+                  uploads={role: q.stats() for role, q in zip(roles, uploads)},
                   frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
                   sweep_keys=args.sweep_keys, server=args.server,
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
@@ -830,6 +847,9 @@ def main():
                          help="use the burst profile with a custom outage duration (default 6 ms)")
     profile.add_argument("--link", type=float, nargs=3, metavar=("RTT_MS", "JITTER_MS", "LOSS_PCT"),
                          help="custom round trip, uniform one-way jitter (+/- ms) and percent packet loss")
+    parser.add_argument("--route", action="append", nargs=5, default=[],
+                        metavar=("FROM", "TO", "RTT_MS", "JITTER_MS", "LOSS_PCT"),
+                        help="replace base link settings between two peers, e.g. Client Client2 150 8 0")
     parser.add_argument("--uplink", type=int, nargs=2, metavar=("KBPS", "QUEUE_MS"),
                         help="limit each machine's total UDP upload during play and drop excess traffic")
     parser.add_argument("--players", type=int, choices=range(2, 5), default=2)
@@ -872,6 +892,10 @@ def main():
         args.profile = "burst"
     elif args.profile == "burst":
         args.burst_ms = 6
+    try:
+        args.route_links = route_settings(args.route, ROLES[:args.players + int(args.server)])
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.uplink and min(args.uplink) <= 0:
         parser.error("--uplink needs a positive rate in kbit/s and a positive queue limit in ms")
     if args.max_queue_drops is not None and (not args.uplink or args.max_queue_drops < 0):

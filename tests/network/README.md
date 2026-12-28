@@ -469,6 +469,27 @@ python3 -B tests/network/netbench.py --link 50 6 0 --scenario track --sweep-keys
   --seed 23 --frames 530 --warmup 60 --max-p99-ms 36 --max-input-draw-ms 82
 ```
 
+### Testing different speeds on each connection
+
+Real matches can have a fast route to the server and a slow link between players. Use `--route FROM TO RTT_MS JITTER_MS LOSS_PCT` to replace the base conditions in both directions for one pair. Repeat it for more pairs. Peer names follow the logs, starting with `Host`, `Client`, `Client2`. Other connections keep the base settings. Scheduled events such as `peer-outage` still occur.
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --sweep-keys \
+  --link 25 3 0 --route Host Client2 150 15 0 --route Client Client2 135 12 0 \
+  --frames 1050 --warmup 60 --seed 23
+```
+
+In this example the first player is near the server. The second player has 150 ms RTT to the server and 135 ms to the first player. Both key latency and pauses can differ by player. Check the individual reports or inspect the `peers` and `route_links` fields in `summary.json`. A blocked link carries no gameplay traffic until it reopens.
+
+These are single windowed runs with a standalone server, two guests and the sample above. The two numbers in each result are P95 milliseconds from key to first draw for each guest, in order. All four runs had zero hitches. The forwarded tests used `--via-host`, which blocks the direct connection in the relay.
+
+| RTT to server | RTT between guests | Direct | Forwarded |
+| --- | --- | --- | --- |
+| 25 and 150 ms | 135 ms | 116 and 129 | 79 and 214 |
+| 25 and 25 ms | 180 ms | 142 and 145 | 72 and 70 |
+
+Use `--link 25 3 0 --route Client Client2 180 15 0` for the second row. The [Steam Datagram Relay documentation](https://partner.steamgames.com/doc/features/multiplayer/steamdatagramrelay) also describes how a relay can beat a direct route. A useful comparison needs the actual paths and separate latency results for each player. A fast connection to the server on just one side can be misleading.
+
 ### Other useful runs
 
 ```sh
