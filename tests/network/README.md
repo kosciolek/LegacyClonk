@@ -441,13 +441,20 @@ python3 -B tests/network/suite.py --sweep-keys --launcher ./run.sh \
 | `leave-input` | Drop one departing guest's input to another guest while the host receives it. Requires direct decentralized play |
 | `peer-outage` | Drop all direct UDP between the first two guests for four seconds during play. Requires two guests and decentralized controls |
 | `stale` | Drop one host control and delay its first repair request until a later acknowledgment overtakes it |
-| `burst` | Block host traffic for 6 ms every 32 controls |
+| `burst` | Block traffic from the host to the first guest for 6 ms every 32 host controls. Use `--burst-ms MS` to change the duration. |
 | `step` | Switch from WAN to distant for 100 controls, then back |
 | `mixed` | One remote player on WAN, everyone else on LAN |
 
 Delays are uniform within the indicated range. The relay preserves packet order per direction except in `reorder` and for the delayed request in `stale`. The seed fixes the random choices per link. OS scheduling, message order, loading time and timer coalescing can still change individual samples.
 
 The `recovery`, `stale`, `burst` and `step` tests affect the host and first guest. They count the host's own turns or complete central controls, excluding forwarded player packets. The first fault targets the first turn covering a frame at least 16 steps after warmup. The summary's `fault_control` counts from one. With 60 warmup frames and rate 1, control 77 corresponds to tick 76. The guest interruption and departure tests have separate triggers described above.
+
+To see whether backup copies survive a longer interruption, use `--burst-ms` in place of `--profile burst`. It selects the same test and sets the duration of each interruption. The reverse route stays open. Repeat with 6, 12, 16 and 29 ms and compare hitch counts, total extra time, input delay and packet counts. Each before and after pair must use the same duration.
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --burst-ms 16 \
+  --warmup 60 --frames 720 --seed 23 --out /tmp/clonk-burst-16
+```
 
 Repeat earlier forwarded runs of these four profiles before comparing results. A forwarding host can send multiple players' packets each turn. Counting them toward the trigger moved a test loss to tick 37 with two guests and tick 25 with four players including the host. Both fell in warmup. The comparison tool checks `host_fault_clock` to catch this mismatch.
 

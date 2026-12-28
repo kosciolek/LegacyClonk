@@ -155,7 +155,7 @@ class UploadQueue:
 
 
 class Link:
-    def __init__(self, profile, seed, trigger=55, direct_after=0, uploads=None):
+    def __init__(self, profile, seed, trigger=55, direct_after=0, uploads=None, burst_ms=6):
         self.profile = profile
         self.uploads = uploads
         self.trigger = trigger
@@ -173,6 +173,7 @@ class Link:
         self.missing = None
         self.impaired_request = False
         self.burst_from_host = profile != "leave"
+        self.burst_ms = burst_ms
         self.burst_end = 0
         self.types = collections.Counter()
         self.direct_after = direct_after
@@ -219,7 +220,7 @@ class Link:
                         self.direct_senders.clear()
                         self.burst_end = now + 4
                     if self.profile == "burst" and self.controls >= self.trigger and (self.controls - self.trigger) % 32 == 0:
-                        self.burst_end = now + .006
+                        self.burst_end = now + self.burst_ms / 1000
             self.seen.add((from_host, nr))
             # C4GameControlPacket starts with a one-byte guest ID in this
             # harness, then the tick. Drop every copy on just this route.
@@ -740,7 +741,7 @@ def run(args, out):
     uploads = [UploadQueue(*args.uplink) for _ in roles] if args.uplink else []
     links = {(a, b): Link(route_profile(args.profile, a, b, len(roles) - 1), args.seed + i, trigger,
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0),
-                          uploads=(uploads[a], uploads[b]) if uploads else None)
+                          uploads=(uploads[a], uploads[b]) if uploads else None, burst_ms=args.burst_ms)
              for i, (a, b) in enumerate(itertools.combinations(range(len(roles)), 2))}
     received, stale_requests, blocked = play(args, out, roles, links)
     if args.profile == "stale" and not stale_requests:
@@ -796,6 +797,7 @@ def run(args, out):
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
                   repeated_data=sum(link.repeated for link in links.values()), packet_types=dict(types),
                   fault_control=trigger if args.profile in TIMED_FAULTS or args.profile == "leave-input" else None,
+                  burst_ms=args.burst_ms,
                   host_fault_clock=args.profile in HOST_FAULTS,
                   smoothing="off" if args.no_smoothing else "host" if args.smooth_host else "default",
                   dropped=sum(link.dropped for link in links.values()), stale_requests=stale_requests,
@@ -824,6 +826,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--profile", choices=[*PROFILES, "mixed"], help="network preset (default wan)")
+    profile.add_argument("--burst-ms", type=int, metavar="MS",
+                         help="use the burst profile with a custom outage duration (default 6 ms)")
     profile.add_argument("--link", type=float, nargs=3, metavar=("RTT_MS", "JITTER_MS", "LOSS_PCT"),
                          help="custom round trip, uniform one-way jitter (+/- ms) and percent packet loss")
     parser.add_argument("--uplink", type=int, nargs=2, metavar=("KBPS", "QUEUE_MS"),
@@ -862,6 +866,12 @@ def main():
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
+    if args.burst_ms is not None:
+        if args.burst_ms <= 0:
+            parser.error("--burst-ms needs a positive duration in ms")
+        args.profile = "burst"
+    elif args.profile == "burst":
+        args.burst_ms = 6
     if args.uplink and min(args.uplink) <= 0:
         parser.error("--uplink needs a positive rate in kbit/s and a positive queue limit in ms")
     if args.max_queue_drops is not None and (not args.uplink or args.max_queue_drops < 0):

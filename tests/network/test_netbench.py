@@ -450,6 +450,16 @@ class LinkTests(unittest.TestCase):
         self.assertIsNotNone(link.delay_ms(payload, True, 10.020))
         self.assertEqual(link.dropped, 2)
 
+    def test_longer_burst_covers_copies_but_does_not_restart_on_them(self):
+        link = netbench.Link("burst", 7, trigger=1, burst_ms=16)
+        first = struct.pack("=BIIIBB", 4, 1, 1, 2, 0x40, 0)
+        self.assertIsNone(link.delay_ms(first, True, 1))
+        self.assertIsNone(link.delay_ms(first, True, 1.010))
+        self.assertIsNone(link.delay_ms(b"other traffic", True, 1.015))
+        self.assertIsNotNone(link.delay_ms(first, False, 1.015))
+        self.assertIsNotNone(link.delay_ms(first, True, 1.017))
+        self.assertEqual(link.controls, 1)
+
     def test_route_changes_in_both_directions(self):
         link = netbench.Link("step", 7)
         for nr in range(1, 180):
@@ -509,6 +519,10 @@ class ComparisonTests(unittest.TestCase):
             compare.check_settings(baseline, dict(baseline, server=True))
         with self.assertRaisesRegex(ValueError, "uplink"):
             compare.check_settings(baseline, dict(baseline, uplink=[256, 100]))
+        burst = dict(baseline, profile="burst")
+        compare.check_settings(burst, dict(burst, burst_ms=6))
+        with self.assertRaisesRegex(ValueError, "burst_ms"):
+            compare.check_settings(burst, dict(burst, burst_ms=16))
         forwarded = dict(baseline, profile="recovery", via_host=True, server=True)
         with self.assertRaisesRegex(ValueError, "fault timing"):
             compare.check_settings(forwarded, dict(forwarded, host_fault_clock=True))

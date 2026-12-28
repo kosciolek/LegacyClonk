@@ -19,6 +19,8 @@ def check_settings(before, after):
         raise ValueError("sweep_keys differs between runs")
     if before.get("uplink") != after.get("uplink"):
         raise ValueError("uplink differs between runs")
+    if before["profile"] == "burst" and before.get("burst_ms", 6) != after.get("burst_ms", 6):
+        raise ValueError("burst_ms differs between runs")
     if (before["profile"] in netbench.HOST_FAULTS and (before["via_host"] or before.get("direct_after"))
             and before.get("host_fault_clock") != after.get("host_fault_clock")):
         raise ValueError("forwarded fault timing differs, repeat the older run")
