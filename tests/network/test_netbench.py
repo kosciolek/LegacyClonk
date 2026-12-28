@@ -88,6 +88,17 @@ class SuiteTests(unittest.TestCase):
             self.assertGreaterEqual(int(args[args.index("--warmup") + 1]), 150)
             self.assertEqual(args[args.index("--max-queue-drops") + 1], "0")
 
+    def test_large_group_checks_each_queue_from_the_outage_onward(self):
+        self.assertNotIn("eight-upload", suite.select_cases(None))
+        for sweep in (True, False):
+            args = suite.arguments("eight-upload", 23, sweep)
+            self.assertIn("--server", args)
+            self.assertIn("--players 8", " ".join(args))
+            self.assertIn("--profile peer-outage", " ".join(args))
+            self.assertIn("--uplink 512 100", " ".join(args))
+            self.assertIn("--max-recovery-drops 0", " ".join(args))
+            self.assertNotIn("--max-queue-drops", args)
+
     def test_console_launcher_only_overrides_nonplaying_hosts(self):
         executable = Path("server build") / "run.sh"
         for case in suite.CASES:
@@ -138,7 +149,7 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(windowed[windowed.index("--max-motion-gap-ms") + 1],
                              windowed[windowed.index("--max-gap-ms") + 1])
             self.assertEqual(windowed[windowed.index("--seed") + 1], "19")
-        self.assertEqual(sizes, {2, 3, 4})
+        self.assertEqual(sizes, {2, 3, 4, 8})
         self.assertIn("--via-host", suite.arguments("relay", 19, False))
         server_routes = {"--via-host" in suite.arguments(case, 19, True)
                          for case in suite.CASES if "--server" in suite.arguments(case, 19, True)}

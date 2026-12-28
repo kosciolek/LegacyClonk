@@ -332,6 +332,31 @@ On the distant 96 kbit/s link the remaining three drops all happened at startup.
 
 Eight guests exposed a separate problem. Once the first two had stopped sending, the six others could also run out of turns. If the server was still waiting for a player, it could send all available inputs for many future turns to each of those six. The queue lost an average of 62 packets after the outage began. Extra time in hitches rose to 660 ms even though the longest pause was a little shorter.
 
+### When other players also ask for help
+
+Suppose guests 1 and 2 have lost contact. They ask the host to send completed turns while their direct connection recovers. The other guests keep running until they use up the inputs sent by guests 1 and 2 before the break. Then everyone can ask for more input at once.
+
+A host that lacks an input cannot supply it by replaying later turns. It now sends the inputs it has for the requested turn and stops there. This applies when an active guest has already sent its own input for that turn during live play. It works even when the first request comes from a guest with a healthy connection to everyone. Joining, synchronizing a stop and the stream of complete turns to a guest receiving help keep their existing behavior. A second, unrelated connection failure can still require another request.
+
+In one eight-guest game, six requests triggered 36 packets apiece. In a repeat after the change the server sent eight to each requester. The table shows means over three pairs of Track games per setup, seeds 7, 19 and 83, with the same four-second interruption and 720 measured steps as above. Drops are from the start of the interruption through shutdown on the server. They exclude the initial transfer. The times show the worse player's total excess time in hitches, longest gap and P95 time to execution on a remote player.
+
+| Players and upload per sender (kbit/s) | Server drops | Excess (ms) | Longest step (ms) | P95 remote input (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 8 guests, 512 | 37 → 0 | 586 → 310 | 317 → 329 | 151 → 130 |
+| 8 guests, 768 | 0 → 0 | 357 → 303 | 292 → 306 | 139 → 128 |
+| 8 including host, 512 | 3 → 0 | 381 → 283 | 309 → 307 | 138 → 134 |
+| 6 guests, 384 | 7 → 0 | 351 → 315 | 309 → 321 | 134 → 150 |
+| 4 guests, 192 | 0 → 0 | 338 → 315 | 321 → 343 | 140 → 146 |
+| 8 guests, unlimited | — | 259 → 271 | 270 → 275 | 109 → 112 |
+| 5 guests, mixed delays, 256 | 30 → 0 | 1109 → 996 | 755 → 703 | 342 → 326 |
+| 8 guests, mixed delays, 512 | 102 → 0 | 1051 → 1105 | 689 → 706 | 369 → 298 |
+
+The largest gain on the standard 70 ms links was with eight guests and 512 kbit/s uploads. Extra time in pauses fell in all three pairs. The initial transfer still exceeded this budget, with 65 server drops on average before the outage. With spare capacity the difference was small and sometimes unfavorable. The P95 remote input result also varied, rising by 16 ms for six guests even though the total time in hitches fell. In two of those three runs, the guest setting the new maximum already had a four-step input lead at step 180, before the outage at turn 196. The send window during startup can affect the comparison.
+
+For the mixed delays add `--route Host Client 200 30 0.1 --route Host Client2 150 22 0.3 --route Client Client2 85 12 0.25`. The two players with the broken link can take longer to request help than their neighbors. Clearing the upload queue did not fix that delay. In the eight-guest test it saved 71 ms on P95 remote input, but the worse player spent 54 ms longer in hitches on average. These runs include random losses. Changing the number of packets changes which turns the losses hit.
+
+Startup can also change the result. In an extra four-guest test at 192 kbit/s with 150 ms RTT to the first two players, 25 ms between them and seed 23, a second burst of losses during startup triggered backup copies on all four server connections. Copies were still running when the direct link failed. The server dropped 69 packets during recovery. The three runs with seeds 7, 19 and 83 had zero recovery drops.
+
 ### Connecting guests with different pings
 
 The first guest can try to connect while the second is still joining. If that handshake fails, the second guest can call back before the next cleanup pass. The lookup used to find the failed attempt and reject the new connection. Failed UDP handshakes now release the address immediately. A fresh attempt still goes through the normal acceptance checks. TCP, connections with packets to recover and the retry schedule are unchanged.
@@ -693,7 +718,9 @@ Run `python3 -B tests/network/suite.py --case server-upload --case group-upload`
 
 The optional [distant-upload case](#replaying-completed-turns-without-sending-future-controls-twice) combines the faster player route with the upload limit. Run `python3 -B tests/network/suite.py --case distant-upload`. After 180 warmup steps it checks 720 steps with a four-second interruption. The two guests have 25 ms RTT to one another and 150 ms RTT to their server. The 128 kbit/s queue must absorb both requests for help without dropping any packets.
 
-The limits cover startup as well as play. In a windowed four-guest test at 448 kbit/s the initial server burst filled 99 ms of the 100 ms queue. At 512 kbit/s there is more room for normal startup traffic. These settings still caught unpaced recovery in the earlier build, with 551 queue drops on two guests and 104 on four, summed across all machines in one run each.
+Use `python3 -B tests/network/suite.py --case eight-upload` to test eight guests on a separate server with 512 kbit/s uploads. The initial transfers can exceed this budget. The [group recovery test](#when-other-players-also-ask-for-help) requires no queue drops on any of the nine machines from the start of the outage through shutdown. Add `--sweep-keys` for eight windows with SDL input.
+
+The limits on total drops cover startup as well as play. In a windowed four-guest test at 448 kbit/s the initial server burst filled 99 ms of the 100 ms queue. At 512 kbit/s there is more room for normal startup traffic. These settings still caught unpaced recovery in the earlier build, with 551 queue drops on two guests and 104 on four, summed across all machines in one run each.
 
 ### Run two clients and a separate server
 

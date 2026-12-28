@@ -29,6 +29,7 @@ CASES = {
     "group-outage": ("--players 4 --profile peer-outage", 150, 180),
     "server-upload": ("--server --profile peer-outage --uplink 128 100 --max-queue-drops 0", 180, 210),
     "group-upload": ("--server --players 4 --profile peer-outage --uplink 512 100 --max-queue-drops 0", 180, 210),
+    "eight-upload": ("--server --players 8 --profile peer-outage --uplink 512 100 --max-recovery-drops 0", 210, 250),
     "distant-upload": ("--server --profile peer-outage --route Host Client 150 15 0 --route Host Client2 150 15 0 "
                        "--route Client Client2 25 3 0 --uplink 128 100 --max-queue-drops 0", 310, 340),
     "server-exit": ("--server --profile leave-input", 76, 100),
@@ -53,11 +54,12 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
     frames, warmup = 530, 60
     if name == "server-join":
         frames, warmup = 200, 10
-    elif name in ("distant-server", "distant-upload"):
+    elif name == "distant-server":
         # Give both players time to verify the server's early turns.
         warmup = 180
-        if name == "distant-upload":
-            frames = 720
+    elif name in ("distant-upload", "eight-upload"):
+        # Let the initial burst drain before testing the outage.
+        frames, warmup = 720, 180
     args = ["--scenario", "track", "--frames", str(frames), "--warmup", str(warmup), "--seed", str(seed),
             "--max-p99-ms", str(p99), "--max-gap-ms", str(gap), "--max-hitches", str(hitches),
             *options.split()]

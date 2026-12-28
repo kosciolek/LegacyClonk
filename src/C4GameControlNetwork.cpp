@@ -748,7 +748,7 @@ void C4GameControlNetwork::HandleControlReq(const C4PacketControlReq &rPkt, C4Ne
 	// A guest which already supplied this tick can be missing another
 	// guest's direct controls. Cover subsequent ticks while that route
 	// recovers. Joining clients and ordinary catch-up use just the replay.
-	bool forwarding = false;
+	bool forwarding = false, currentOnly = false;
 	if (fHost && fRunning && eMode == CNM_Decentral && iTargetTick < 0 &&
 	    getCtrl(pConn->getClientID(), rPkt.getCtrlTick()))
 	{
@@ -756,7 +756,13 @@ void C4GameControlNetwork::HandleControlReq(const C4PacketControlReq &rPkt, C4Ne
 		// CopyClientList initializes the first expected tick on each
 		// restart. A pre-departure replay must not turn on forwarding.
 		if (auto client = getClient(pConn->getClientID()); client && rPkt.getCtrlTick() >= client->getNextControl())
+		{
 			forwarding = client->relay.OnRequest(timeGetTime(), getCtrl(C4ClientIDAll, rPkt.getCtrlTick()) != nullptr);
+			// Several guests can exhaust their queued input before
+			// the stalled player asks for help. Send each the available
+			// parts of this turn without replaying future turns.
+			currentOnly = !forwarding && !pSyncCtrlQueue;
+		}
 	}
 	for (int iTick = rPkt.getCtrlTick(); ; iTick++)
 	{
@@ -783,7 +789,7 @@ void C4GameControlNetwork::HandleControlReq(const C4PacketControlReq &rPkt, C4Ne
 				fFound = true;
 			}
 		// nothing found for this tick?
-		if (!fFound) break;
+		if (!fFound || currentOnly) break;
 	}
 }
 
