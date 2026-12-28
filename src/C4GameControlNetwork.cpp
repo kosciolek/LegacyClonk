@@ -379,8 +379,21 @@ void C4GameControlNetwork::ExecSyncControl(int32_t iControlTick) // by main thre
 		// The host should make sure this doesn't happen.
 		pParent->GetLogger()->error("Fatal: got sync control to execute for ctrl tick {}, but already in ctrl tick {}!", iControlTick, pParent->ControlTick);
 	else
-		// This sync control must be executed later, so safe it back
+	{
 		AddSyncCtrlToQueue(Control, iControlTick);
+		// The host can drain controls beyond the announced stop tick.
+		// A missing input can then block the very command that removes
+		// its sender. The host already executed through tick - 1.
+		RequestMissingBefore(iControlTick);
+	}
+}
+
+void C4GameControlNetwork::RequestMissingBefore(int32_t tick)
+{
+	const auto next = iControlReady + 1;
+	if (fHost || !fActivated || eMode != CNM_Decentral || next >= tick ||
+	    iControlSent < next || getCtrl(C4ClientIDAll, next)) return;
+	pNetwork->Clients.SendMsgToHost(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(next)));
 }
 
 void C4GameControlNetwork::AddClient(int32_t iClientID, const char *szName) // by main thread
@@ -433,6 +446,10 @@ void C4GameControlNetwork::SetRunning(bool fnRunning, int32_t inTargetTick) // b
 		CopyClientList(Game.Clients);
 		// check for complete ctrl
 		CheckCompleteCtrl(false);
+		// A departing peer can no longer repair a lost direct packet.
+		// Ask once on the transition, before the usual catch-up retry.
+		CtrlLock.Clear();
+		RequestMissingBefore(inTargetTick);
 	}
 }
 

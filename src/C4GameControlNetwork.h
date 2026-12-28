@@ -183,6 +183,7 @@ protected:
 
 	// sync control
 	void AddSyncCtrlToQueue(const C4Control &Ctrl, int32_t iTick); // by main thread
+	void RequestMissingBefore(int32_t tick); // by main thread
 	void ExecQueuedSyncCtrl(); // by main thread
 };
 

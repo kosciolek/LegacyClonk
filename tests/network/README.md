@@ -229,6 +229,20 @@ python3 -B tests/network/netbench.py --scenario track --profile leave-input --se
 
 The last guest can reach the host. On the link from that guest to Client, the relay drops one input near departure and every copy of it. It selects the control tick from the packet because direct connections can start at different times. Both the targeted loss and continued play must be observed. Use `--rate 2` when testing a build that defaults to sending every other frame.
 
+If a direct input is missing when the host sets the stop tick, the affected guest now asks the host for the missing controls immediately. The host can also drain buffered controls between that announcement and the command that actually removes the player. A guest short of the removal tick asks again if necessary. Otherwise it could wait for an input from the departed player before executing the command to remove them. In one four-player run the host and a guest were still exchanging pings after 85 seconds without advancing.
+
+The table gives the longest step among the remaining processes in the `leave-input` test above. The regular sample had no hitches in any of these runs.
+
+| Players and host | Previous recovery | Request at synchronization |
+| --- | ---: | ---: |
+| Two guests, standalone server | 2,128 ms | 224 ms |
+| Four players including the host | 2,185 ms | 253 ms |
+| Four guests, standalone server | 2,187 ms | 261 ms |
+
+The same fix in isolation gave 197, 253 and 253 ms in a second set of runs. A separate timing test shortened the return path just before departure so the host could buffer more inputs. The host announced tick 212 and scheduled removal at 213. The guest requested tick 212 after receiving the removal command and continued after a 209 ms gap. The previous build sent no request in this situation.
+
+This uses the existing recovery message and can replay several controls. It relies on the host having the missing input. The guest still executes the same controls in the same order.
+
 ## Where the stalls came from
 
 * The old host estimate included a zero-time route to itself. For two players with 70 ms RTT this budgeted about 17.5 ms for a 35 ms journey. Averaging over 150 samples from zero also delayed adaptation after joining.
