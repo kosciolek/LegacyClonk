@@ -55,6 +55,23 @@ Look for a mark and compare the same frame on each machine. Each mark reports th
 
 A positive `ready_ms` means the controls arrived after the first attempt to advance. A high `resume_ms` means more time passed before the game consumed them. If they were ready early, check work on the previous step, draw gaps and other peers. A long step can have several causes.
 
+Use `--inspect FRAME` to check a marked step and a few of its neighbors on every machine. Each recording retains its separate session ID and relative clock. Choose logs from the same match. The same interruption can reach different players a few steps apart.
+
+```sh
+python3 -B tests/network/timing_report.py recordings/guest1 recordings/guest2 recordings/server \
+  --inspect 77 --inspect 78 --inspect 80 --top 1
+```
+
+In one [direct route interruption](#losing-the-direct-route-during-play), all three machines waited for controls, each on a different step. A filter keeping only frame 78 would miss the pauses on the other two. The gaps below are in milliseconds.
+
+| Frame | Guest 1 | Guest 2 | Server |
+| ---: | ---: | ---: | ---: |
+| 77 | 26 | 263 | 28 |
+| 78 | 280 | 28 | 28 |
+| 80 | 37 | 28 | 252 |
+
+`--inspect` leaves the whole recording available for comparison with the longest steps, previous work and nearby link samples. The JSON report lists the requested intervals in `inspected` and any missing frame numbers in `unavailable`. The first step after a reset has no completed interval. `--first` and `--last` still limit which rows are read.
+
 For each marked pause and each of the longest steps, `timing_report.py` shows the nearest link samples before and after the advance, up to 1.5 seconds away. The signed offsets are relative to the end of the gap. It shows the last contributor, the server for a forwarded contributor, and any link with repair requests. The `--json` report keeps both snapshots for all peers under `worst[].routes` and `marks[].worst_step.routes`, including traffic rates. Missing samples stay absent. Requests count fragments during a statistics interval and may include other messages. A nearby repair alone cannot identify the cause of the pause.
 
 * **F1** records a completed step. It includes the resulting frame, target step duration, gap since the last advance, work through graphics, draws and longest draw interval, control rate, mode, lead, control tick, waits, readiness, resume delay, transit estimate, last contributing peer, host assistance and input times. Work excludes sound. The first step after a reset has no gap. Steps between control ticks have no deadline. The latest contributor can include the local machine and can be ambiguous within one millisecond. A complete turn from the host identifies the host.

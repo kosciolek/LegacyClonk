@@ -58,14 +58,18 @@ def step_report(step):
                                    out_bytes_s=outgoing if outgoing >= 0 else None))
     return dict(frame=step.frame, elapsed_ms=step.ms, gap_ms=row.gap, waited=bool(row.waited),
                 ready_ms=row.ready if row.tick >= 0 else None, resume_ms=row.resume,
+                tick=row.tick if row.tick >= 0 else None, draws=row.draws,
+                queue_ms=row.queue if row.queue >= 0 else None,
+                input_ms=row.input_ms if row.input_ms >= 0 else None,
                 previous_work_ms=step.previous_work, work_ms=row.work, draw_gap_ms=row.draw_gap,
                 last_peer=row.last, assisted=bool(row.assisted), transit_ms=row.transit,
                 lead=row.lead, mode=row.mode, rate=row.rate, period_ms=row.period, routes=routes)
 
 
 class Session:
-    def __init__(self, top):
+    def __init__(self, top, inspect):
         self.top = top
+        self.inspect, self.inspected = inspect, []
         self.steps = self.missing = self.waits = self.assisted = 0
         self.hitches = self.with_wait = self.extra = self.overruns = self.pending = 0
         self.last_frame = self.work = None
@@ -106,6 +110,8 @@ class Session:
             return
         self.hist["gap_ms"][row.gap] += 1
         step = Step(ms, frame, row, previous_work, self.snapshots)
+        if frame in self.inspect:
+            self.inspected.append(step)
         if row.gap * 2 > row.period * 3:
             self.hitches += 1
             self.with_wait += row.waited
@@ -155,6 +161,8 @@ class Session:
                     missing_frames=self.missing, waits=self.waits, assisted=self.assisted,
                     hitches=self.hitches, with_wait=self.with_wait, extra_ms=self.extra,
                     longest_pending_ms=self.pending, overruns=self.overruns, marks=marks,
+                    inspected=[step_report(step) for step in self.inspected],
+                    unavailable=sorted(self.inspect.difference(step.frame for step in self.inspected)),
                     links=[link.report(i) for i, link in sorted(self.links.items())],
                     worst=[step_report(step) for step in self.worst],
                     **{key: distribution(hist) for key, hist in self.hist.items()})
@@ -174,8 +182,11 @@ def files(paths):
     return found
 
 
-def read(paths, first=0, last=None, top=5):
+def read(paths, first=0, last=None, top=5, inspect=()):
     logs = files(paths)
+    inspect = frozenset(inspect)
+    if any(n < 0 for n in inspect):
+        raise ValueError("Frame numbers for --inspect must be nonnegative")
     if not logs or top < 1:
         raise ValueError("Supply at least one timing log and a positive --top")
     sessions = {}
@@ -201,7 +212,7 @@ def read(paths, first=0, last=None, top=5):
                     continue
                 key = session, peer
                 if key not in sessions:
-                    sessions[key] = Session(top)
+                    sessions[key] = Session(top, inspect)
                 sessions[key].add(tag, ms, frame, data)
     if not sessions:
         raise ValueError("No network timing records in the selected range")
@@ -213,9 +224,11 @@ def describe(result):
         return f"{ms} ms" if ms is not None else "n/a"
 
     def show_step(row):
+        resume = row["resume_ms"] if row["ready_ms"] is not None else None
         print(f"  Frame {row['frame']}  gap {row['gap_ms']} ms, waited {row['waited']}, "
               f"ready {duration(row['ready_ms'])}, last peer {row['last_peer']}, "
-              f"previous work {duration(row['previous_work_ms'])}, assisted {row['assisted']}")
+              f"resume {duration(resume)}, previous work {duration(row['previous_work_ms'])}, "
+              f"draw gap {duration(row['draw_gap_ms'] or None)}, assisted {row['assisted']}")
         # A forwarded contributor has no RTT of its own. Show the
         # server link and any link with repairs in either snapshot.
         relevant = {row["last_peer"]}
@@ -255,9 +268,12 @@ def describe(result):
             if step and (step["frame"], step["elapsed_ms"]) not in shown:
                 show_step(step)
                 shown.add((step["frame"], step["elapsed_ms"]))
-        for row in s["worst"]:
+        for frame in s["unavailable"]:
+            print(f"  No interval for frame {frame}")
+        for row in s["inspected"] + s["worst"]:
             if (row["frame"], row["elapsed_ms"]) not in shown:
                 show_step(row)
+                shown.add((row["frame"], row["elapsed_ms"]))
 
 
 def main():
@@ -266,10 +282,12 @@ def main():
     parser.add_argument("--first", type=int, default=0, help="first resulting frame to include")
     parser.add_argument("--last", type=int, help="last resulting frame to include")
     parser.add_argument("--top", type=int, default=5, help="show this many longest steps per session")
+    parser.add_argument("--inspect", type=int, action="append", default=[], metavar="FRAME",
+                        help="also show this resulting frame in each recording, repeat for more frames")
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     args = parser.parse_args()
     try:
-        result = read(args.paths, args.first, args.last, args.top)
+        result = read(args.paths, args.first, args.last, args.top, args.inspect)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.json:

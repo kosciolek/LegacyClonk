@@ -11,12 +11,12 @@ import unittest
 import timing_report
 
 
-def frame(number, gap=28, waited=False, session=101, assisted=None, ms=None):
+def frame(number, gap=28, waited=False, session=101, assisted=None, ms=None, peer=2):
     if assisted is None:
         assisted = waited
     if ms is None:
         ms = number * 28
-    return (f"F1,{session},2,{ms},{number},28,{gap},3,2,14,1,0,2,{number-1},"
+    return (f"F1,{session},{peer},{ms},{number},28,{gap},3,2,14,1,0,2,{number-1},"
             f"{int(waited)},{37 if waited else -18},0,35,1,{int(assisted)},4,60\n")
 
 
@@ -155,6 +155,36 @@ class TimingLogTests(unittest.TestCase):
         self.assertEqual(second["steps"], 0)
         self.assertEqual(second["longest_pending_ms"], 2100)
         self.assertEqual(timing_report.read([a], last=31)["sessions"][0]["steps"], 2)
+
+    def test_inspect_the_same_step_on_other_machines_with_link_and_work_context(self):
+        a = self.write("a.log",
+                       "L1,101,2,236,8,1,u,77,0,2000,3100\n" + frame(9) + frame(10) +
+                       "L1,101,2,1236,42,1,u,80,2,2000,3100\n" + frame(50, 93))
+        # A different clock and different local recording ID. Match by frame.
+        b = self.write("b.log", frame(10, 170, True, session=202, ms=9876, peer=1))
+        result = timing_report.read([a, b], top=1, inspect=[10, 10, 50])
+        first, second = result["sessions"]
+        self.assertEqual([r["frame"] for r in first["inspected"]], [10, 50])
+        self.assertEqual(first["worst"][0]["frame"], 50)
+        event = first["inspected"][0]
+        self.assertEqual((event["gap_ms"], event["previous_work_ms"], event["tick"]), (28, 3, 9))
+        self.assertEqual((event["input_ms"], event["queue_ms"]), (60, 4))
+        self.assertEqual([r["offset_ms"] for r in event["routes"]], [-44, 956])
+        self.assertEqual(second["inspected"][0]["gap_ms"], 170)
+        self.assertEqual(second["unavailable"], [50])
+        with redirect_stdout(io.StringIO()) as output:
+            timing_report.describe(result)
+        self.assertIn("No interval for frame 50", output.getvalue())
+        self.assertEqual(output.getvalue().count("Frame 10  gap"), 2)
+        self.assertEqual(output.getvalue().count("Frame 50  gap"), 1)
+
+    def test_inspect_requires_completed_intervals_in_the_selected_range(self):
+        path = self.write("a.log", frame(1, -1) + frame(2) + frame(3))
+        session, = timing_report.read([path], last=2, inspect=[1, 2, 3])["sessions"]
+        self.assertEqual(session["unavailable"], [1, 3])
+        self.assertEqual([r["frame"] for r in session["inspected"]], [2])
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            timing_report.read([path], inspect=[-1])
 
     def test_single_file_does_not_read_siblings_or_disclose_invalid_rows(self):
         self.write("NetworkTiming.1.log", frame(7))
