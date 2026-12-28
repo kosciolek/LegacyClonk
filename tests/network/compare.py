@@ -49,7 +49,7 @@ def compare(before, after, out):
         for role, trace in zip(roles, traces):
             name = f"{label} {role}"
             timelines[name] = []
-            result["peers"][name] = netbench.summarize(trace, first, last, timelines[name])
+            result["peers"][name] = netbench.summarize(trace, first, last, timelines[name], traces)
             if run.get("uplink"):
                 result["uploads"][name] = run["uploads"][role]
         result["comparison"].append(dict(label=label, rate=run["rate"], smoothing=run.get("smoothing"),

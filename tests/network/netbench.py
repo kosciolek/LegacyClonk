@@ -431,6 +431,7 @@ class Sample:
     assisted: Optional[int] = None
     motion_gap_ms: Optional[float] = None
     input_move_ms: Optional[float] = None
+    input_remote_ms: Optional[float] = None
 
 
 def first_move(times, cursor, sent, direction, next_input):
@@ -455,7 +456,7 @@ def first_move(times, cursor, sent, direction, next_input):
     return None
 
 
-def summarize(trace, first, last, timeline=None):
+def summarize(trace, first, last, timeline=None, peers=()):
     frames, waits = [], collections.Counter()
     for t in trace.ticks:
         if not first <= t.frame <= last:
@@ -525,6 +526,11 @@ def summarize(trace, first, last, timeline=None):
     pending = collections.deque(trace.inputs)
     presses = 0
     local_player = pending[0][2] if pending else None
+    # All processes run on the same machine and record steady_clock.
+    # Follow the same command on every other playing machine. Exclude
+    # a dedicated host even if it executes later than the players.
+    remote = [(event for event in peer.executed if event[2] == local_player)
+              for peer in peers if peer is not trace and peer.inputs]
     for start, frame, player, command in trace.executed:
         if player == local_player:
             if not pending or pending[0][2:] != (player, command):
@@ -532,9 +538,16 @@ def summarize(trace, first, last, timeline=None):
             sent, queued, *_ = pending.popleft()
             if sent > start:
                 raise ValueError("execution predates local input")
+            others = [next(events, None) for events in remote]
             if first <= queued < last:
                 row = samples[queued]
                 row.input_ms = (start - sent) / 1000
+                if others:
+                    if any(not event or event[1:] != (frame, player, command) for event in others):
+                        raise ValueError(f"missing or mismatched remote execution of input from frame {queued}")
+                    if any(event[0] < sent for event in others):
+                        raise ValueError("remote execution predates input, check for a shared monotonic clock")
+                    row.input_remote_ms = (max(event[0] for event in others) - sent) / 1000
                 row.input_draw_ms = draw_after(draw_times, start, sent)
                 row.input_full_draw_ms = draw_after(full_draw_times, start, sent)
                 if trace.cursor and command in (1, 2):  # COM_Left, COM_Right
@@ -548,6 +561,7 @@ def summarize(trace, first, last, timeline=None):
     intervals = [s.gap_ms for s in samples.values()]
     late = [s.resume_ms for s in samples.values() if s.resume_ms is not None]
     delays = [s.input_ms for s in samples.values() if s.input_ms is not None]
+    remote_delays = [s.input_remote_ms for s in samples.values() if s.input_remote_ms is not None]
     draw_delays = [s.input_draw_ms for s in samples.values() if s.input_draw_ms is not None]
     full_delays = [s.input_full_draw_ms for s in samples.values() if s.input_full_draw_ms is not None]
     move_delays = [s.input_move_ms for s in samples.values() if s.input_move_ms is not None]
@@ -568,6 +582,7 @@ def summarize(trace, first, last, timeline=None):
         requested_fragments=trace.requested_fragments,
         late_controls=len(late), resume_p95_ms=percentile(late, .95),
         input_p50_ms=percentile(delays, .50), input_p95_ms=percentile(delays, .95),
+        input_remote_p95_ms=percentile(remote_delays, .95),
         input_draw_p95_ms=percentile(draw_delays, .95), input_full_draw_p95_ms=percentile(full_delays, .95),
         input_move_p95_ms=percentile(move_delays, .95), input_moves=len(move_delays) if trace.cursor else None,
         input_presses=presses if trace.cursor else None,
@@ -866,7 +881,7 @@ def run(args, out):
         except ValueError as exc:
             raise ValueError(f"{roles[a]}-{roles[b]}: {exc}") from exc
     timelines = {role: [] for role in roles}
-    stats = {role: summarize(t, first, last, timelines[role]) for role, t in traces.items()}
+    stats = {role: summarize(t, first, last, timelines[role], traces.values()) for role, t in traces.items()}
     check_transport(stats, args.tcp_fallback)
     if not all(stats[r]["inputs"] for r in playing) or len({traces[r].inputs[0][2] for r in playing}) != args.players:
         raise ValueError("expected local movement inputs from every player")
@@ -945,6 +960,7 @@ def main():
     parser.add_argument("--host-launcher", type=Path, help="override the launcher for the host only")
     parser.add_argument("--max-p99-ms", type=float)
     parser.add_argument("--max-input-ms", type=float)
+    parser.add_argument("--max-input-remote-ms", type=float, help="P95 from local input to execution by the last other player")
     parser.add_argument("--max-input-draw-ms", type=float, help="P95 from local input to first completed draw")
     parser.add_argument("--max-p99-present-ms", type=float, help="P99 interval between completed draws")
     parser.add_argument("--max-motion-gap-ms", type=float, help="longest gap between draws with visible movement")
@@ -1016,6 +1032,7 @@ def main():
     (out / "summary.json").write_text(summary + "\n")
     errors = failures(result["peers"], dict(p99_ms=args.max_p99_ms,
                       input_p95_ms=args.max_input_ms, max_ms=args.max_gap_ms,
+                      input_remote_p95_ms=args.max_input_remote_ms,
                       input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
                       motion_gap_max_ms=args.max_motion_gap_ms,
                       input_move_p95_ms=args.max_input_move_ms,

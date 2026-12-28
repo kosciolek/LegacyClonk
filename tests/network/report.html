@@ -99,9 +99,12 @@ function table(id, headings, rows, indices = all) {
 }
 const sampling = Object.values(run.peers).some(s => s.deferred_sends);
 const assisted = Object.values(run.peers).some(s => s.assisted_steps);
+const remote = Object.values(run.peers).some(s => s.input_remote_p95_ms != null);
 table("summary", ["Steps/s","P99 gap (ms)","Max (ms)","Hitches (>" + hitch + " ms)","With wait","Hitch excess (ms)","Steps with waits","P95 input (ms)",
+    ...(remote ? ["P95 remote (ms)"] : []),
     ...(assisted ? ["Host-assisted steps"] : []), ...(sampling ? ["Deferred sends","With input"] : [])],
     Object.values(run.peers).map(s => [s.fps,s.p99_ms,s.max_ms,s.hitches,s.hitches_with_wait,s.hitch_excess_ms,s.waits,s.input_p95_ms,
+        ...(remote ? [s.input_remote_p95_ms] : []),
         ...(assisted ? [s.assisted_steps] : []), ...(sampling ? [s.deferred_sends,s.deferred_inputs] : [])]));
 const motion = Object.values(run.peers).some(s => s.motion_fps != null);
 const walking = Object.values(run.peers).some(s => s.input_presses);
@@ -118,6 +121,7 @@ let visible = all;
 const plots = [
     ["gap_ms","Simulation gap","Hitches exceed " + hitch + " ms",hitch],
     ["input_ms","Local input delay","Time to execute each press and release (ms)"],
+    ...(remote ? [["input_remote_ms","Remote input delay","Time from local input until the last other player executes it (ms)"]] : []),
     ["input_move_ms","First pixel of movement","Press to first horizontal movement from rest in the requested direction (ms)"],
     ["sample_ms","Extra input time","Elapsed time from tick start until a deferred packet was sent (ms)"],
     ["lead","Input lead","Simulation frames sent ahead"],
@@ -143,6 +147,7 @@ function inspect(index) {
     el("seek").value = current;
     el("frame").textContent = "Frame " + series[0].frame[current];
     table("detail", ["Gap (ms)","Input (ms)","Lead","Retries","Ready (ms)","Resume (ms)","Work (ms)",
+        ...(remote ? ["Remote (ms)"] : []),
         ...(assisted ? ["Host assistance"] : []),
         ...(sampling ? ["Sample (ms)"] : []),
         ...(walking ? ["First pixel (ms)"] : []),
@@ -151,6 +156,7 @@ function inspect(index) {
             const s = series[i];
             const t = Object.fromEntries(Object.entries(s).map(([key,values]) => [key, values[current]]));
             return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
+            ...(remote ? [fmt(t.input_remote_ms)] : []),
             ...(assisted ? [t.assisted == null ? "—" : t.assisted ? "Yes" : "No"] : []),
             ...(sampling ? [fmt(t.sample_ms)] : []),
             ...(walking ? [fmt(t.input_move_ms)] : []),
@@ -202,7 +208,7 @@ function render() {
             const j = visible[index];
             let path = "";
             for (const i of plotIndices(s, width - 53)) {
-                if (key === "input_ms" || key === "sample_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
+                if (key === "input_ms" || key === "input_remote_ms" || key === "sample_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
                 else path += (path ? (key === "lead" || key === "assisted" ? "H"+x(i)+"V" : "L"+x(i)+" ") : "M"+x(i)+" ") + y(s[i]);
             }
             if (path) html += '<path d="'+path+'" stroke="'+colors[j]+'" fill="none" stroke-width="1.6" opacity=".8"/>';

@@ -61,13 +61,16 @@ class SuiteTests(unittest.TestCase):
 
     def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
         client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
-                      input_p95_ms=83, input_draw_p95_ms=86, input_move_p95_ms=113, motion_gap_max_ms=45)
+                      input_p95_ms=83, input_remote_p95_ms=94, input_draw_p95_ms=86,
+                      input_move_p95_ms=113, motion_gap_max_ms=45)
         server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None,
-                      input_move_p95_ms=None, motion_gap_max_ms=None)
+                      input_remote_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None)
         peers = {"Host": server, "Client": client, "Client2": client}
         self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32))
         self.assertEqual(netbench.failures(peers, {"p99_ms": 31, "input_p95_ms": 90}, server=True),
                          ["Host p99_ms 32 exceeds 31"])
+        self.assertEqual(netbench.failures(peers, {"input_remote_p95_ms": 93}, server=True),
+                         ["Client input_remote_p95_ms 94 exceeds 93", "Client2 input_remote_p95_ms 94 exceeds 93"])
 
     def test_comparison_fails_fast_on_incompatible_suite(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -117,11 +120,13 @@ class SuiteTests(unittest.TestCase):
 
     def test_suite_reports_worst_peer_per_metric(self):
         host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
-                    input_p95_ms=83, input_draw_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None)
+                    input_p95_ms=83, input_remote_p95_ms=91, input_draw_p95_ms=None,
+                    input_move_p95_ms=None, motion_gap_max_ms=None)
         client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, hitch_excess_ms=0, input_p95_ms=55)
         result = suite.worst({"Host": host, "Client": client})
         self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1, hitch_excess_ms=15,
-                                      input_p95_ms=83, input_draw_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None))
+                                      input_p95_ms=83, input_remote_p95_ms=91, input_draw_p95_ms=None,
+                                      input_move_p95_ms=None, motion_gap_max_ms=None))
 
 
 class LauncherTests(unittest.TestCase):
@@ -779,6 +784,46 @@ NET,present,56500,3,0,0,3
         self.assertEqual(stats["motion_fps"], 53.57)
         self.assertEqual(stats["motion_p95_px"], 6)
         self.assertEqual([s.max_motion_px for s in timeline], [6, 3])
+
+    def test_remote_input_uses_the_last_other_player_and_source_frame(self):
+        source = netbench.read_trace("""NET,tick,0,500,11,11,3,1,1,3,7,9,10,0
+NET,key,12000,11,1,2
+NET,tick,28000,29000,12,12,3,1,1,3,7,9,10,0
+NET,exec,98000,14,1,2
+""")
+        # A non-playing server never queues local input. A remote
+        # command executed after the measurement window still counts.
+        host = netbench.read_trace("NET,exec,143000,14,1,2\n")
+        near = netbench.read_trace("NET,input,4,0,2,1\nNET,exec,52000,14,1,2\n")
+        far = netbench.read_trace("NET,input,7,0,3,1\nNET,exec,101000,14,1,2\n")
+        timeline = []
+        stats = netbench.summarize(source, 11, 12, timeline, [host, source, near, far])
+        self.assertEqual(stats["input_p95_ms"], 86)
+        self.assertEqual(stats["input_remote_p95_ms"], 89)
+        self.assertEqual(timeline[0].input_remote_ms, 89)
+        pair = netbench.summarize(source, 11, 12, peers=[host, near, source])
+        self.assertEqual(pair["input_remote_p95_ms"], 40)
+        self.assertIsNone(netbench.summarize(source, 11, 12)["input_remote_p95_ms"])
+
+    def test_remote_input_matches_across_warmup_and_checks_the_clock(self):
+        source = netbench.read_trace("""NET,input,1000,0,0,1
+NET,exec,10000,0,0,1
+NET,tick,20000,21000,11,11,1,1,1,2,7,9,10,0
+NET,input,24000,11,0,2
+NET,exec,43000,11,0,2
+NET,tick,48000,49000,12,12,1,1,1,2,7,9,10,0
+""")
+        peer = netbench.read_trace("NET,input,2000,0,1,1\nNET,exec,15000,0,0,1\n")
+        with self.assertRaisesRegex(ValueError, "remote execution"):
+            netbench.summarize(source, 11, 12, peers=[peer])
+        peer.executed.append((41000, 12, 0, 2))
+        with self.assertRaisesRegex(ValueError, "remote execution"):
+            netbench.summarize(source, 11, 12, peers=[peer])
+        peer.executed[-1] = (12000, 11, 0, 2)
+        with self.assertRaisesRegex(ValueError, "clock"):
+            netbench.summarize(source, 11, 12, peers=[peer])
+        peer.executed[-1] = (41000, 11, 0, 2)
+        self.assertEqual(netbench.summarize(source, 11, 12, peers=[peer])["input_remote_p95_ms"], 17)
 
     def test_presentation_latency_includes_half_step(self):
         data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
