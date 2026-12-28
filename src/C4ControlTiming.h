@@ -187,15 +187,22 @@ public:
 		cleanMs = stableMs = lastInterval = 0;
 	}
 
-	// With a short player route there may be only one tick waiting
-	// on the server. Keep feeding it during the request round trip
-	// so the next tick does not stall again. Send one extra tick per
-	// retry, within the same rise limit used on a route change.
+	// The host can run out of inputs while a reply is in flight.
+	// Send at most one more turn each time we check for a reply.
 	void PrepareRelay(int ping, int frameMs)
 	{
-		if (!serverSteps || ping < 0 || preSend >= MaxPreSend) return;
-		const int cap = AverageUs() / 1000 + (serverSteps + 2) * frameMs;
-		if (std::min(ping, cap) + DispatchMs > preSend * frameMs) ++preSend;
+		if (ping < 0 || preSend >= MaxPreSend) return;
+		// A full relay trip can take twice the direct transit time.
+		// Only extend a normal send window during the initial request
+		// and when the host is more than three steps away.
+		if (!serverSteps && (lastInterval || ping <= 3 * frameMs)) return;
+		const int direct = AverageUs() / 1000;
+		const int cap = serverSteps ? direct + (serverSteps + 2) * frameMs : 2 * direct;
+		if (std::min(ping, cap) + DispatchMs > preSend * frameMs)
+		{
+			if (!serverSteps && !directLead) directLead = preSend;
+			++preSend;
+		}
 	}
 
 	// A host replay can outlast the outage while ordered UDP drains
@@ -224,6 +231,12 @@ public:
 	            int targetFPS = 0, Server server = Server::None)
 	{
 		const int intervalMs = frameMs * controlRate;
+		const bool replay = directLead && sinceReplayMs == 0 && !targetFPS && controlRate == 1;
+		// Other guests can wait on the same player without losing
+		// their connection. If the direct input wins, let the extra
+		// turns drain and keep scheduling keys on the shorter path.
+		if (directLead && !replay) preSend = directLead;
+		directLead = 0;
 		const bool returning = sinceReplayMs >= DirectMs && sinceReplayMs < RecoveryMs;
 		sinceReplayMs = std::min(RecoveryMs, sinceReplayMs + intervalMs);
 		const int previousLead = preSend;
@@ -249,9 +262,11 @@ public:
 				averageUs = sample;
 			else if (!lastInterval)
 			{
-				// Re-prime after a path change, with the same limit as a
-				// confirmed step in transit time below.
-				averageUs = std::min(sample, averageUs + 2 * frameMs * 1000);
+				// Normally cap the rise at two steps. A replay can
+				// confirm a longer trip with turns already in flight.
+				// Dropping those too soon can stall the host again.
+				const int inFlight = replay ? std::min(2 * averageUs, (preSend - 1) * frameMs * 1000) : 0;
+				averageUs = std::min(sample, std::max(averageUs + 2 * frameMs * 1000, inFlight));
 				routeCushion = false;
 			}
 			else
@@ -365,6 +380,7 @@ private:
 	int cleanMs{0};
 	int serverSteps{0}, serverStableMs{0}, guestAdvanceMs{0};
 	int serverMs{0};
+	int directLead{0};
 	bool routeCushion{false};
 	int lastInterval{0}, missScore{0}, stableMs{0}, stallMemoryMs{0};
 	std::uint32_t lastReady{0};

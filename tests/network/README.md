@@ -415,6 +415,30 @@ These additional tests used `--timing-log` and the same four seeds. Each value i
 
 The longest pause fell in all 16 group comparisons. During help the players can still pause again when the host runs out of their inputs. P95 local input rose by 16 ms in both eight-guest setups. In the mixed case at seed 19, startup losses had already triggered copies on every server connection. When everyone requested help the host dropped 117 packets from its upload queue. None of the other 39 matches had server queue drops during recovery. In the two-guest setup an uneven path can leave one of the players at the 150 ms minimum already. The new wait made little difference there.
 
+### Supplying the host during a long round trip
+
+While waiting for a replay, a guest can stop sending its next turns. Other players use up the last few inputs, then have to wait for a packet to travel from the host to the guest and back again. Even a player whose connection still works can see a second pause.
+
+When the host RTT exceeds three simulation steps, the guest can send one additional turn per check until the first reply arrives. The game uses the shorter of one measured host round trip and twice the current one-way estimate, with a 5 ms dispatch margin. Players [already using a shorter direct route](#keeping-the-relay-supplied-during-an-interruption) keep their existing limit. When a reply confirms the longer route, the game keeps enough time for turns already on the way, up to twice the previous transit estimate. If the measured trip is shorter, it takes precedence. If a direct input arrives first, the extra turns drain while new inputs return to the ordinary schedule. The destinations and order of each player's controls stay the same.
+
+These tests compare the previous [request timing](#timing-the-request-for-help-on-the-missing-connection) alone with the same build plus this change. They used Track with `--profile peer-outage --timing-log --frames 720 --warmup 180` and seeds 7, 19, 23 and 83. Use the same unequal pings and mixed routes as above. For four players with unequal pings, leave upload unlimited. Use the same three routes when the host plays too. For equal 150 or 210 ms links set `--route` on all host links and between the two affected players, with one-way jitter of ±15 or ±21 ms respectively and no added loss. Other links keep the profile defaults. Each entry gives the average of the worst player's result in ms, except the last column which reports the host separately.
+
+| Setup | Extra time in hitches | Longest step | P95 local input | P95 remote input | Host extra time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 guests, unequal pings | 526 → 396 | 415 → 415 | 282 → 261 | 278 → 287 | 415 → 294 |
+| 8 guests, mixed delays and loss | 832 → 740 | 465 → 432 | 297 → 277 | 345 → 321 | 637 → 589 |
+| 5 guests, mixed delays and loss | 842 → 805 | 475 → 490 | 295 → 300 | 311 → 319 | 672 → 650 |
+| 4 guests, unequal pings | 491 → 382 | 404 → 407 | 264 → 254 | 275 → 278 | 410 → 297 |
+| 4 guests, 150 ms to the server for the affected pair | 426 → 369 | 371 → 370 | 211 → 225 | 237 → 235 | 336 → 286 |
+| 4 players including the host, unequal pings | 522 → 389 | 409 → 414 | 264 → 254 | 278 → 267 | 441 → 292 |
+| 4 guests, 150 ms to the server for everyone | 545 → 506 | 505 → 524 | 206 → 199 | 254 → 253 | 473 → 436 |
+| 2 guests, 150 ms | 571 → 494 | 528 → 519 | 203 → 203 | 205 → 207 | 495 → 411 |
+| 2 guests, 210 ms | 864 → 734 | 720 → 692 | 278 → 279 | 276 → 281 | 787 → 626 |
+
+Total extra time for the worst player fell in 33 of 36 pairs. When the direct link fails, the first pause still includes a round trip to the host. Sending earlier can increase the delay before an input takes effect. Averaged across pairs, P95 input delay went from 256 to 250 ms locally and from 273 to 272 ms for the last other player to execute the input. Individual matches moved in both directions.
+
+For the 28 group pairs, we also checked the players outside the broken link at frames 185–275. We took the highest value per metric among these players for each match. Their longest gap fell from 361 to 185 ms on average, while their count of gaps over 100 ms rose from 1.21 to 1.93. Their total time lost to hitches in this interval fell from 421 to 286 ms. None of the updated hosts dropped packets from their upload queue during recovery. A constrained upload can still overflow at startup.
+
 ### Connecting guests with different pings
 
 The first guest can try to connect while the second is still joining. If that handshake fails, the second guest can call back before the next cleanup pass. The lookup used to find the failed attempt and reject the new connection. Failed UDP handshakes now release the address immediately. A fresh attempt still goes through the normal acceptance checks. TCP, connections with packets to recover and the retry schedule are unchanged.

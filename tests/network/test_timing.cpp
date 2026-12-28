@@ -128,6 +128,71 @@ int main()
 	normalRelay.ChangeRoute();
 	normalRelay.PrepareRelay(70, 28);
 	assert(normalRelay.PreSend() == 2);
+	normalRelay.PrepareRelay(84, 28);
+	assert(normalRelay.PreSend() == 2);
+
+	// If another guest is much closer than the host, the latter
+	// can run out of controls while taking over the broken link.
+	C4ControlTiming distantRelay;
+	distantRelay.Update(105, 100, false, 28, 1);
+	assert(distantRelay.PreSend() == 4);
+	distantRelay.PrepareRelay(210, 28);
+	assert(distantRelay.PreSend() == 4);
+	distantRelay.ChangeRoute();
+	auto earlyReply = distantRelay;
+	earlyReply.PrepareRelay(210, 28);
+	earlyReply.Update(105, 240, false, 28, 1);
+	earlyReply.PrepareRelay(210, 28);
+	assert(earlyReply.PreSend() == 4);
+	for (int step = 5; step <= 8; ++step)
+	{
+		distantRelay.PrepareRelay(210, 28);
+		assert(distantRelay.PreSend() == step);
+	}
+	distantRelay.PrepareRelay(2000, 28);
+	assert(distantRelay.PreSend() == 8);
+	// If a direct repair wins, resume the original schedule.
+	auto directWins = distantRelay;
+	directWins.Update(105, 510, true, 28, 1);
+	assert(directWins.PreSend() == 4);
+	directWins.PrepareRelay(210, 28);
+	assert(directWins.PreSend() == 4);
+	// A new measurement can still increase the normal window.
+	auto changed = distantRelay;
+	changed.Update(134, 510, true, 28, 1);
+	assert(changed.PreSend() == 5);
+
+	// A large window left over from an older route does not
+	// confirm a new one. Keep the usual two-step cap.
+	C4ControlTiming oldWindow;
+	oldWindow.Update(350, 100, false, 28, 1);
+	oldWindow.ChangeRoute();
+	oldWindow.Update(223, 128, true, 28, 1);
+	assert(oldWindow.PreSend() == 13);
+	oldWindow.ChangeRoute();
+	oldWindow.PrepareRelay(350, 28);
+	oldWindow.HostReplay();
+	oldWindow.Update(350, 156, true, 28, 1);
+	assert(oldWindow.AverageUs() == 279000);
+
+	// Once the reply confirms the longer route, keep enough time
+	// for the turns already sent. No additional unmeasured steps.
+	auto notNeeded = distantRelay;
+	notNeeded.Update(210, 510, true, 28, 1);
+	assert(notNeeded.AverageUs() == 161000);
+	auto rateTwo = distantRelay;
+	rateTwo.HostReplay();
+	rateTwo.Update(210, 510, true, 28, 2);
+	assert(rateTwo.AverageUs() == 161000);
+	distantRelay.HostReplay();
+	distantRelay.Update(210, 510, true, 28, 1);
+	assert(distantRelay.AverageUs() == 196000);
+	for (int i = 1; i < 19; ++i)
+	{
+		distantRelay.HostReplay();
+		distantRelay.Update(210, 510 + i * 28, false, 28, 1);
+		assert(distantRelay.PreSend() == 8);
+	}
 
 	// A single repaired server turn can also hold up the pong.
 	// Return to the usual budget through the normal jitter filter
