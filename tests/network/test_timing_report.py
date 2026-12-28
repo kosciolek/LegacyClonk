@@ -11,12 +11,12 @@ import unittest
 import timing_report
 
 
-def frame(number, gap=28, waited=False, session=101, assisted=None, ms=None, peer=2):
+def frame(number, gap=28, waited=False, session=101, assisted=None, ms=None, peer=2, work=3, draws=2, draw_gap=14):
     if assisted is None:
         assisted = waited
     if ms is None:
         ms = number * 28
-    return (f"F1,{session},{peer},{ms},{number},28,{gap},3,2,14,1,0,2,{number-1},"
+    return (f"F1,{session},{peer},{ms},{number},28,{gap},{work},{draws},{draw_gap},1,0,2,{number-1},"
             f"{int(waited)},{37 if waited else -18},0,35,1,{int(assisted)},4,60\n")
 
 
@@ -53,6 +53,39 @@ class TimingLogTests(unittest.TestCase):
         self.assertEqual(first["worst"][0]["last_peer"], 1)
         self.assertEqual(second["intervals"], 0)
         self.assertIsNone(second["gap_ms"]["p95"])
+
+    def test_draw_rate_and_paired_draw_spacing_survive_rotation(self):
+        self.write("NetworkTiming.1.log", frame(1, -1))
+        # Two draws in 28 + 5 - 3 = 30 ms. The longest gap is 19,
+        # so the shorter one is 11, and the difference is 8.
+        pair = frame(2, work=5, draw_gap=19)
+        # This pair took 26 ms. The two gaps were equal.
+        steady = frame(3, draw_gap=13)
+        self.write("NetworkTiming.log", pair + steady)
+        report = timing_report.read([self.root])
+        s, = report["sessions"]
+        self.assertEqual(s["draws_per_second"], 71.43)
+        self.assertEqual(s["paired_draw_delta_ms"]["samples"], 2)
+        self.assertEqual(s["paired_draw_delta_ms"]["p50"], 0)
+        self.assertEqual(s["paired_draw_delta_ms"]["p95"], 8)
+        with redirect_stdout(io.StringIO()) as output:
+            timing_report.describe(report)
+        self.assertIn("71.43 draws/s", output.getvalue())
+        self.assertIn("paired_draw_delta_ms", output.getvalue())
+        clipped, = timing_report.read([self.root], first=2)["sessions"]
+        self.assertEqual(clipped["paired_draw_delta_ms"]["samples"], 1)
+
+    def test_skip_waits_and_incomplete_pairs_when_measuring_draw_spacing(self):
+        silent = frame(1, -1, draws=0, draw_gap=0)
+        waited = frame(3, 60, True, draw_gap=40)
+        impossible = frame(4, draw_gap=13)
+        self.write("NetworkTiming.log", silent + frame(2) + waited + impossible + frame(6) + frame(7, -1) +
+                   frame(1, -1, session=102, draws=0, draw_gap=0) +
+                   frame(2, session=102, draws=0, draw_gap=0))
+        match, server = timing_report.read([self.root])["sessions"]
+        self.assertEqual(match["paired_draw_delta_ms"]["samples"], 0)
+        self.assertIsNone(server["draws_per_second"])
+        self.assertIsNone(server["paired_draw_delta_ms"]["p95"])
 
     def test_requests_name_the_missing_peer_even_when_the_host_finished_the_turn(self):
         self.write("NetworkTiming.1.log", frame(7, ms=196) + "R1,101,2,360,7,7,3\n")

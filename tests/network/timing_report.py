@@ -76,6 +76,7 @@ class Session:
         self.steps = self.missing = self.waits = self.assisted = 0
         self.hitches = self.with_wait = self.extra = self.overruns = self.pending = 0
         self.last_frame = self.work = None
+        self.previous_draws = self.draws = self.draw_ms = 0
         self.recent = deque(maxlen=500)
         self.worst = []
         self.marks = []
@@ -86,7 +87,7 @@ class Session:
         self.snapshots = ([], [])
         self.snapshot_ms = None
         self.hist = {k: Counter() for k in ("gap_ms", "work_ms", "draw_gap_ms", "input_ms",
-                                           "queue_ms", "lead_frames", "late_ms", "resume_ms")}
+                                           "queue_ms", "lead_frames", "late_ms", "resume_ms", "paired_draw_delta_ms")}
 
     def add_frame(self, ms, frame, row):
         pending_requests, self.pending_requests = self.pending_requests, []
@@ -97,10 +98,18 @@ class Session:
             self.missing += max(0, frame - self.last_frame - 1)
             if frame == self.last_frame + 1:
                 previous_work = self.work
+                # The step is logged just after drawing. With exactly
+                # two draws, their gaps sum to the time between step
+                # ends. Exclude waits and incomplete pairs.
+                if self.previous_draws and row.draws == 2 and not row.waited:
+                    shorter = row.gap + row.work - previous_work - row.draw_gap
+                    if 0 <= shorter <= row.draw_gap:
+                        self.hist["paired_draw_delta_ms"][row.draw_gap - shorter] += 1
         # A reset or a missing step can hide a pause in the match.
         if previous_work is None:
             self.anchor_ms = None
         self.last_frame, self.work = frame, row.work
+        self.previous_draws = row.draws
         self.steps += 1
         self.waits += row.waited
         self.assisted += row.assisted
@@ -118,6 +127,8 @@ class Session:
             self.recent.clear()
             return
         self.hist["gap_ms"][row.gap] += 1
+        self.draws += row.draws
+        self.draw_ms += row.gap
         requests = [dict(offset_ms=r["elapsed_ms"] - ms, peer=r["peer"]) for r in pending_requests
                     if r["tick"] == row.tick and r["frame"] + 1 == frame and ms - row.gap <= r["elapsed_ms"] <= ms]
         step = Step(ms, frame, row, previous_work, self.snapshots, requests)
@@ -178,6 +189,7 @@ class Session:
                       gap_ms=step.row.gap if step else None, worst_step=step_report(step) if step else None)
                  for f, ms, step in self.marks]
         return dict(session=session, peer=peer, steps=self.steps, intervals=sum(self.hist["gap_ms"].values()),
+                    draws_per_second=round(1000 * self.draws / self.draw_ms, 2) if self.draws and self.draw_ms else None,
                     missing_frames=self.missing, waits=self.waits, assisted=self.assisted,
                     hitches=self.hitches, with_wait=self.with_wait, extra_ms=self.extra,
                     longest_pending_ms=self.pending, overruns=self.overruns, marks=marks,
@@ -267,7 +279,7 @@ def describe(result):
                 print(f"    {r['offset_ms']:+d} ms  peer {r['peer']} {r['route']}, "
                       f"RTT {duration(r['ping_ms'])}, requests {requests}")
 
-    print(f"{result['files']} files, {result['skipped_rows']} skipped rows")
+    print(f"Files read {result['files']}, rows skipped {result['skipped_rows']}")
     for s in result["sessions"]:
         print(f"Peer {s['peer']}, session {s['session']}, {s['steps']} steps, "
               f"{s['missing_frames']} missing, {s['overruns']} log overruns")
@@ -277,10 +289,14 @@ def describe(result):
             print(f"  {s['replay_requests']} requests for the host to replay a turn")
         for r in s["pending_requests"]:
             print(f"  No following step for frame {r['frame']}, asked host for tick {r['tick']}, missing peer {r['peer']}")
-        for key in ("gap_ms", "input_ms", "queue_ms", "draw_gap_ms", "work_ms", "late_ms", "resume_ms", "lead_frames"):
+        if s["draws_per_second"] is not None:
+            print(f"  {s['draws_per_second']} draws/s")
+        for key in ("gap_ms", "input_ms", "queue_ms", "draw_gap_ms", "paired_draw_delta_ms",
+                    "work_ms", "late_ms", "resume_ms", "lead_frames"):
             dist = s[key]
             if dist["samples"]:
-                print(f"  {key:14s} P50 {dist['p50']}  P95 {dist['p95']}  P99 {dist['p99']}  max {dist['max']}")
+                print(f"  {key:20s} P50 {dist['p50']}  P95 {dist['p95']}  P99 {dist['p99']}  "
+                      f"max {dist['max']}  n={dist['samples']}")
         for link in s["links"]:
             routes = ", ".join(f"{route} x {count}" for route, count in link["routes"].items())
             requests = link["max_requests"]

@@ -98,6 +98,14 @@ python3 -B tests/network/netbench.py --server --scenario track --profile peer-ou
 python3 -B tests/network/timing_report.py /tmp/lc-timing/Client /tmp/lc-timing/Client2 --first 61 --last 590
 ```
 
+### Checking uneven drawing in an existing recording
+
+Even with zero simulation hitches, alternating short and long draw intervals can look uneven. Check `draws_per_second`, `draw_gap_ms` and `paired_draw_delta_ms` together. The rate counts completed draws, including repeated positions during a wait. The gap distribution uses the longest draw interval reported at each step. The last measure estimates how unequal the two draw intervals are in a step with two draws and no control wait. Check the sample count before drawing conclusions.
+
+For example, one recording had **71.03 draws/s and zero hitches**. The two gaps differed by 3 ms at the median and 10 ms at P95. The game records the longer gap. Subtract it from the time between the ends of two consecutive steps to estimate the shorter gap. If the total is 28 ms and the longer gap is 19 ms, the shorter gap is about 9 ms. The difference is 10 ms. Missing frames, resets, a previous step without a draw or an inconsistent result exclude the pair.
+
+This works with existing logs. Across six of the two-guest Track games above, the report recovered 6,211 pairs from 12 recordings. The P95 difference for each recording was within 0.44 ms of the same pairs measured at draw completion by the benchmark. One individual estimate was off by 2.74 ms. The calculation uses millisecond step times and includes the small delay between finishing the draw and logging the step. It cannot measure physical display refresh or tell whether anything moved.
+
 ### Measuring how far a player fell behind
 
 Repeat `--inspect` to measure the time between the earliest selected frame and each later one. Choose a starting frame before the interruption. The report skips spans that cross a reset or a missing step. Look for `spans` in the session JSON.
