@@ -53,6 +53,8 @@ python3 -B tests/network/timing_report.py NetworkTiming.log --first 1500 --last 
 
 Look for a mark and compare the same frame on each machine. Each mark reports the largest gap in the previous ten seconds, up to 500 intervals. It can also include the gap in progress when you entered `/netlog mark`. The ongoing gap must already be longer than one and a half normal steps when marked. The next frame records its full duration once play resumes. A pause or reset clears the interval. If the recording ends before that frame, check `longest_pending_ms`.
 
+In three local matches the standalone server received `/netlog mark` while it was waiting on frame 79. The reports showed a gap of 269, 265 or 257 ms ending at frame 80. A mark submitted only 30 ms into the 269 ms interval kept the previous result. The gap was still below the 42 ms threshold when the command arrived.
+
 A positive `ready_ms` means the controls arrived after the first attempt to advance. A high `resume_ms` means more time passed before the game consumed them. If they were ready early, check work on the previous step, draw gaps and other peers. A long step can have several causes.
 
 Use `--inspect FRAME` to check a marked step and a few of its neighbors on every machine. Each recording retains its separate session ID and relative clock. Choose logs from the same match. The same interruption can reach different players a few steps apart.
