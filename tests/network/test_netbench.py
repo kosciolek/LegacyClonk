@@ -295,7 +295,7 @@ class LinkTests(unittest.TestCase):
                 self.assertLess(frame, warmup + 16 + rate)
                 link = netbench.Link("recovery", 7, trigger)
                 for nr in range(1, trigger + 1):
-                    payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+                    payload = struct.pack("=BIIIBB", 4, nr, nr, 2, 0x40, 0)
                     self.assertEqual(link.delay_ms(payload, True) is None, nr == trigger)
 
     def test_route_change_has_to_finish_before_cooldown(self):
@@ -304,6 +304,23 @@ class LinkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measured"):
             link.validate(120)
         link.validate(182)
+
+    def test_forwarded_controls_do_not_move_a_fault_into_warmup(self):
+        def packet(nr, source):
+            return struct.pack("=BIIIBB", 4, nr, nr, 2, 0x40, source)
+
+        for profile in ("recovery", "stale", "step", "burst"):
+            for sender in (0, 0xff):  # host or a complete central control
+                link = netbench.Link(profile, 23, trigger=3)
+                for nr, source in enumerate((sender, 1, 2, sender, 2, 1)):
+                    self.assertLess(link.delay_ms(packet(nr, source), True, nr), 70)
+                self.assertEqual(link.controls, 2)
+                delay = link.delay_ms(packet(6, sender), True, 6)
+                if profile == "step":
+                    self.assertGreater(delay, 70)
+                else:
+                    self.assertIsNone(delay)
+                self.assertEqual(link.controls, 3)
 
     def test_mixed_network_keeps_one_distant_player(self):
         self.assertEqual(netbench.route_profile("mixed", 0, 1), "wan")
@@ -314,7 +331,7 @@ class LinkTests(unittest.TestCase):
     def test_loss_of_the_first_repair_request(self):
         link = netbench.Link("recovery", 7)
         for nr in range(1, 56):
-            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            payload = struct.pack("=BIIIBB", 4, nr, nr, 2, 0x40, 0)
             self.assertEqual(link.delay_ms(payload, True) is None, nr == 55)
         request = struct.pack("=B6I", 5, 23, 55, 0, 1, 0, 55)
         self.assertIsNone(link.delay_ms(request, False))
@@ -330,7 +347,7 @@ class LinkTests(unittest.TestCase):
     def test_an_old_request_can_arrive_after_its_retry(self):
         link = netbench.Link("stale", 7)
         for nr in range(1, 56):
-            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            payload = struct.pack("=BIIIBB", 4, nr, nr, 2, 0x40, 0)
             link.delay_ms(payload, True)
         request = struct.pack("=B6I", 5, 23, 55, 0, 1, 0, 55)
         self.assertGreater(link.delay_ms(request, False), 1200)
@@ -411,7 +428,7 @@ class LinkTests(unittest.TestCase):
     def test_short_burst_blocks_back_to_back_copies(self):
         link = netbench.Link("burst", 7)
         for nr in range(1, 56):
-            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            payload = struct.pack("=BIIIBB", 4, nr, nr, 2, 0x40, 0)
             link.delay_ms(payload, True, 10)
         self.assertIsNone(link.delay_ms(payload, True, 10.001))
         self.assertIsNotNone(link.delay_ms(payload, False, 10.001))
@@ -421,7 +438,7 @@ class LinkTests(unittest.TestCase):
     def test_route_changes_in_both_directions(self):
         link = netbench.Link("step", 7)
         for nr in range(1, 180):
-            payload = struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+            payload = struct.pack("=BIIIBB", 4, nr, nr, 2, 0x40, 0)
             for host in (True, False):
                 self.assertEqual(link.delay_ms(payload, host) > 70, 55 <= nr < 155)
 
@@ -477,6 +494,10 @@ class ComparisonTests(unittest.TestCase):
             compare.check_settings(baseline, dict(baseline, server=True))
         with self.assertRaisesRegex(ValueError, "uplink"):
             compare.check_settings(baseline, dict(baseline, uplink=[256, 100]))
+        forwarded = dict(baseline, profile="recovery", via_host=True, server=True)
+        with self.assertRaisesRegex(ValueError, "fault timing"):
+            compare.check_settings(forwarded, dict(forwarded, host_fault_clock=True))
+        compare.check_settings(dict(forwarded, via_host=False), dict(forwarded, via_host=False, host_fault_clock=True))
 
 
 class TraceTests(unittest.TestCase):

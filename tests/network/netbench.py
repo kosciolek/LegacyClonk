@@ -28,7 +28,8 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK = "::1"
 ROLES = ("Host", "Client", "Client2", "Client3", "Client4")
-TIMED_FAULTS = ("recovery", "stale", "burst", "step", "peer-outage")
+HOST_FAULTS = ("recovery", "stale", "burst", "step")
+TIMED_FAULTS = (*HOST_FAULTS, "peer-outage")
 DEPARTURE_PROFILES = ("leave", "leave-input")
 GUEST_DRAIN_FRAMES = 32
 # One-way delay, uniform +/- jitter (ms), probability of dropping a datagram.
@@ -204,7 +205,11 @@ class Link:
                     self.burst_end = now + .015
                 if control and self.profile == "control-loss":
                     drop_control = self.control_rng[from_host].random() < .02
-                if from_host and data[13] == 0x40:  # PID_Control
+                # The host can forward several guests' PID_Control packets
+                # per turn. Only its own ID or a complete central control
+                # advances the schedule for a fault on the host link.
+                if from_host and data[13] == 0x40 and (
+                        self.profile not in HOST_FAULTS or len(data) > 14 and data[14] in (0, 0xff)):
                     self.controls += 1
                     if self.profile in ("recovery", "stale") and self.controls == self.trigger:
                         self.missing = nr
@@ -775,6 +780,7 @@ def run(args, out):
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
                   repeated_data=sum(link.repeated for link in links.values()), packet_types=dict(types),
                   fault_control=trigger if args.profile in TIMED_FAULTS or args.profile == "leave-input" else None,
+                  host_fault_clock=args.profile in HOST_FAULTS,
                   smoothing="off" if args.no_smoothing else "host" if args.smooth_host else "default",
                   dropped=sum(link.dropped for link in links.values()), stale_requests=stale_requests,
                   via_host=args.via_host, direct_after=args.direct_after, tcp_fallback=args.tcp_fallback,

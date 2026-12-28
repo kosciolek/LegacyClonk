@@ -366,7 +366,11 @@ python3 -B tests/network/suite.py --sweep-keys --launcher ./run.sh \
 | `step` | Switch from WAN to distant for 100 controls, then back |
 | `mixed` | One remote player on WAN, everyone else on LAN |
 
-Delays are uniform within the indicated range. The relay preserves packet order per direction except in `reorder` and for the delayed request in `stale`. Timed faults start on the first control covering a frame at least 16 steps after warmup. The summary records its number as `fault_control`. With more than two players the timed faults affect the host and first client. The seed fixes the random choices per link. OS scheduling, message order, loading time and timer coalescing can still change individual samples.
+Delays are uniform within the indicated range. The relay preserves packet order per direction except in `reorder` and for the delayed request in `stale`. The seed fixes the random choices per link. OS scheduling, message order, loading time and timer coalescing can still change individual samples.
+
+The `recovery`, `stale`, `burst` and `step` tests affect the host and first guest. They count the host's own turns or complete central controls, excluding forwarded player packets. The first fault targets the first turn covering a frame at least 16 steps after warmup. The summary's `fault_control` counts from one. With 60 warmup frames and rate 1, control 77 corresponds to tick 76. The guest interruption and departure tests have separate triggers described above.
+
+Repeat earlier forwarded runs of these four profiles before comparing results. A forwarding host can send multiple players' packets each turn. Counting them toward the trigger moved a test loss to tick 37 with two guests and tick 25 with four players including the host. Both fell in warmup. The comparison tool checks `host_fault_clock` to catch this mismatch.
 
 Use `control-loss` to compare recovery policies. The relay counts original control packets in each direction on each link. This includes the small guest forwarding requests and the server's broadcast envelope when forwarding one control to three guests. With the same seed it drops the same control numbers even when one build sends more acknowledgments or extra copies. The numbers refer to transmission order. A forwarding host can send several players' controls in one step and the order can change. Background traffic, backups and repairs all get through unless an upload limit drops them. Also test `loss`, where any datagram can disappear.
 
