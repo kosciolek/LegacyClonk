@@ -80,7 +80,7 @@ public:
 	C4IDPacket *firstPkt() const { return Pkts.firstPkt(); }
 	C4IDPacket *nextPkt(C4IDPacket *pPkt) const { return Pkts.nextPkt(pPkt); }
 
-	void Add(C4PacketType eType, C4ControlPacket *pCtrl) { Pkts.Add(eType, pCtrl); }
+	void Add(C4PacketType eType, C4ControlPacket *pCtrl);
 
 	void Take(C4Control &Ctrl) { Pkts.Take(Ctrl.Pkts); }
 	void Append(const C4Control &Ctrl) { Pkts.Append(Ctrl.Pkts); }

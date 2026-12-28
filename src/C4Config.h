@@ -224,6 +224,7 @@ public:
 	int32_t AsyncMaxWait;
 	bool UseCurl;
 	bool EnableUPnP;
+	bool LogNetworkTiming;
 
 	static constexpr auto DefaultPuncherServer = "netpuncher.openclonk.org:11115";
 

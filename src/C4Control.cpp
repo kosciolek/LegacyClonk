@@ -26,6 +26,7 @@
 #include <C4Log.h>
 #include <C4Wrappers.h>
 #include <C4Player.h>
+#include <C4Network2Stats.h>
 #include <C4NetworkTest.h>
 
 #include <cassert>
@@ -68,6 +69,13 @@ C4Control::~C4Control()
 void C4Control::Clear()
 {
 	Pkts.Clear();
+}
+
+void C4Control::Add(C4PacketType eType, C4ControlPacket *pCtrl)
+{
+	Pkts.Add(eType, pCtrl);
+	if (eType == CID_PlrControl && this == &Game.Input && Game.pNetworkStatistics && Game.pNetworkStatistics->timing)
+		Game.pNetworkStatistics->timing->Queued(timeGetTime());
 }
 
 bool C4Control::PreExecute(const std::shared_ptr<spdlog::logger> &logger) const

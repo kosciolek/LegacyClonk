@@ -21,6 +21,7 @@
 
 #include "C4Application.h"
 #include "C4NetworkFrameStats.h"
+#include "C4NetworkTimingLog.h"
 
 #include <StdBuf.h>
 
@@ -197,6 +198,9 @@ public:
 	C4Network2Stats();
 	virtual ~C4Network2Stats();
 	C4NetworkFrameStats frames;
+	std::unique_ptr<C4NetworkTimingLog> timing;
+	void SetTimingLog(bool enabled);
+	void ShowControlRoutes() const;
 
 	// periodic callbacks
 	void ExecuteFrame();

@@ -460,6 +460,7 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 		LogNTr("/set maxplayer [4] - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_SETANEWMAXIMUMNUMBEROFPLA));
 		LogNTr("/script [script] - {}", LoadResStr(C4ResStrTableKey::IDS_TEXT_EXECUTEASCRIPTCOMMAND));
 		LogNTr("/clear - {}", LoadResStr(C4ResStrTableKey::IDS_MSG_CLEARTHEMESSAGEBOARD));
+		if (Game.Control.isNetwork()) LogNTr("/netlog [on, mark, off, status] - {}", LoadResStr(C4ResStrTableKey::IDS_CTL_NETTIMING));
 		return true;
 	}
 	// dev-scripts
@@ -694,6 +695,37 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 		return true;
 	}
 
+	// Local to this game. Never send these commands to a scenario or host.
+	if (SEqual(szCmdName, "netlog"))
+	{
+		auto stats = Game.pNetworkStatistics;
+		if (!Game.IsRunning || !Game.Control.isNetwork() || !stats)
+		{
+			LogNTr("Use /netlog during a network game.");
+			return true;
+		}
+		if (SEqualNoCase(pCmdPar, "on")) stats->SetTimingLog(true);
+		else if (SEqualNoCase(pCmdPar, "off")) stats->SetTimingLog(false);
+		else if (SEqualNoCase(pCmdPar, "mark"))
+		{
+			if (stats->timing)
+			{
+				stats->timing->Mark(timeGetTime(), Game.FrameCounter);
+				LogNTr("Marked frame {} in NetworkTiming.log.", Game.FrameCounter);
+			}
+			else LogNTr("Use /netlog on before marking a frame.");
+			return true;
+		}
+		else if (*pCmdPar && !SEqualNoCase(pCmdPar, "status"))
+		{
+			LogNTr("Use /netlog on, /netlog mark, /netlog off or /netlog status.");
+			return true;
+		}
+		if (stats->timing) LogNTr("Network timing log on. Saving NetworkTiming.log in the user folder.");
+		else LogNTr("Network timing log off. Use /netlog on to start.");
+		return true;
+	}
+
 	// show chart
 	if (Game.IsRunning && SEqual(szCmdName, "chart"))
 	{
@@ -706,25 +738,7 @@ bool C4MessageInput::ProcessCommand(const char *szCommand)
 			LogNTr("Hitches (>{} ms) {} total, {} with a control wait, {} ms extra. Waited on {}/{} steps. Rate {}, lead {} frames.",
 				1.5 * Application.iGameTickDelay, stats.hitches, stats.hitchesWithWait, stats.hitchExcessMs, stats.waits, stats.steps,
 				Game.Control.ControlRate, Game.Control.Network.getControlPreSend());
-			// Count the current control destinations. A TCP connection for
-			// file transfers can coexist with a UDP message connection.
-			unsigned udp = 0, tcp = 0, forwarded = 0, pending = 0;
-			const auto host = Game.Network.Clients.GetHost();
-			const bool canForward = !Game.Network.isHost() && host && host->getMsgConn() && host->getMsgConn()->isOpen();
-			const bool hostOnly = !Game.Network.isHost() && Game.Control.Network.GetCtrlMode() != CNM_Decentral;
-			for (auto client = Game.Network.Clients.GetNextClient(nullptr); client; client = client->getNext())
-			{
-				if (client->isLocal() || client->isRemoved()) continue;
-				if (!client->isHost() && (hostOnly || !client->isActivated())) continue;
-				const auto connection = client->getMsgConn();
-				const auto protocol = connection && connection->isOpen() ? connection->getProtocol() : P_NONE;
-				if (protocol == P_UDP) ++udp;
-				else if (protocol == P_TCP) ++tcp;
-				else if (!connection && canForward && !client->isHost()) ++forwarded;
-				else ++pending;
-			}
-			LogNTr("Current control routes, {} direct UDP, {} direct TCP, {} via host, {} pending",
-				udp, tcp, forwarded, pending);
+			Game.pNetworkStatistics->ShowControlRoutes();
 			if (stats.assisted)
 				LogNTr("The host supplied missing direct controls on {} of the last {} steps.", stats.assisted, stats.steps);
 			return true;

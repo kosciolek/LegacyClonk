@@ -205,7 +205,11 @@ void C4GraphicsSystem::Execute(C4RenderPhase phase)
 	FinishDrawing();
 	if (Application.isFullScreen && Game.IsRunning && Game.Control.isNetwork())
 	{
-		if (Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Draw();
+		if (auto stats = Game.pNetworkStatistics)
+		{
+			stats->frames.Draw();
+			if (stats->timing) stats->timing->Draw(timeGetTime());
+		}
 		if (C4NetworkTest::RelayPort) C4NetworkTest::OnPresent(static_cast<int>(phase));
 	}
 }

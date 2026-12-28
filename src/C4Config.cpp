@@ -271,6 +271,7 @@ void C4ConfigNetwork::CompileFunc(StdCompiler *pComp)
 	pComp->Value(mkNamingAdapt(LeagueAutoLogin,   "LeagueAutoLogin", true,             false, false));
 	pComp->Value(mkNamingAdapt(UseCurl,           "UseCurl",         true));
 	pComp->Value(mkNamingAdapt(EnableUPnP,        "EnableUPnP",      true));
+	pComp->Value(mkNamingAdapt(LogNetworkTiming,  "LogNetworkTiming", false));
 }
 
 void C4ConfigLobby::CompileFunc(StdCompiler *pComp)

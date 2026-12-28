@@ -243,7 +243,7 @@ protected:
 	unsigned long iLastPong; // last pong received
 	C4ClientCore CCore; // client core (>= CS_HalfAccepted)
 	CStdCSec CCoreCSec;
-	int iIRate, iORate; // input/output rates (by C4NetIO, in b/s)
+	std::atomic<int> iIRate{0}, iORate{0}; // published by the network thread, bytes/s
 	std::atomic<int> iPacketLoss{0}; // UDP fragments requested in the last statistics interval, including retries
 	StdStrBuf Password; // password to use for connect
 	bool fConnSent; // initial connection packet send
@@ -280,6 +280,8 @@ public:
 	bool                   hasDirectControls() const { return directControls; }
 	int                    getLag()         const;
 	int                    getPacketLoss()  const { return iPacketLoss; }
+	int                    getInputRate()   const { return iIRate; }
+	int                    getOutputRate()  const { return iORate; }
 	const char            *getPassword()    const { return Password.getData(); }
 	bool                   isConnSent()     const { return fConnSent; }
 

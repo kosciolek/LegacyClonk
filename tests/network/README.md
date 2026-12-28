@@ -15,6 +15,33 @@ LegacyClonk runs the same game on each machine. In the default decentralized mod
 * A client running an older engine still makes its own timing decisions. For the full effect use updated builds throughout the session. The packet format and synchronized game rules are unchanged.
 * A server without a player still participates in control timing. For a two-player game on a separate server, check the control rate on the server. In decentralized mode the players can exchange controls directly. If they cannot reach one another the host forwards the controls, adding an extra network hop.
 
+## Recording a real match
+
+On each machine, turn on **Options → Network → Log network timing**. This option is off by default. For a server without a menu, set `LogNetworkTiming=true` under `[Network]` before launching it. Each machine records its own view. If possible, collect files from both guests and the server. A single guest's file is useful too.
+
+| Local chat or server command | Effect |
+| --- | --- |
+| `/netlog on` | Start recording for this match. |
+| `/netlog mark` | Mark the current frame. Use this just after a noticeable pause. |
+| `/netlog off` | Stop and finish writing pending rows. |
+| `/netlog status` | Check whether this machine is recording. |
+
+These commands stay on the local machine and leave the saved option unchanged. Wait until recording has stopped or the game has ended before copying the files. The newest data is in **NetworkTiming.log**. Older files run from **NetworkTiming.1.log** to **NetworkTiming.4.log**, newest to oldest. Send only these files and keep each machine's files in a separate folder. Ignore the empty lock file. The ordinary game log can contain chat and connection information.
+
+| System | Default user folder |
+| --- | --- |
+| macOS | `~/Library/Application Support/LegacyClonk/` |
+| Windows | `%APPDATA%\LegacyClonk\` |
+| Linux | `~/.legacyclonk/` |
+
+Custom profiles use `UserPath` under `[General]`. A launcher can also set a private home folder. Only one instance can record in the same profile at a time.
+
+The five files use up to 10,000,000 bytes each, **50 MB total**. A background thread writes the rows and flushes about once a second and at marks. If the disk falls behind, the queue can discard older rows. A crash can lose the tail. A file error stops logging. Turning the option off leaves existing files on disk.
+
+The log contains a random number for each recording, numerical peer IDs, relative times, frame and control numbers, timing and route statistics. It records when a local control batch reached its turn. It excludes names, addresses, chat text, key values, game content and absolute timestamps. Files stay local until you share them.
+
+On macOS, 12 windowed Track runs with two guests and a separate server had no hitches with or without logging. These used 70 ms RTT, 60 warmup steps, 530 measured steps and varying key timings. Averaging the slower guest's P95 key-to-draw time over seeds 7, 19 and 83 gave 83 ms with logging off and 82 ms on for direct play. With forwarding it was 129 and 132 ms respectively. The three files together averaged 134 kB per run. In a separate fast write test of 870,000 synthetic steps, the last five files held 499,933 steps without a gap or queue overrun. Actual retention depends on the number of connections and game speed.
+
 ## Approaches ranked by expected return on effort
 
 The ranking favors a reduction in visible pauses and input delay with low risk to saved games, replays and multiplayer synchronization. Each approach needs a test that can distinguish better pacing from a deeper input queue.

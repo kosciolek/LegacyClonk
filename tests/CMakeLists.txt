@@ -33,6 +33,11 @@ add_executable(test_NetworkTiming network/test_timing.cpp)
 target_include_directories(test_NetworkTiming PRIVATE "${CMAKE_SOURCE_DIR}/src")
 add_test(NAME NetworkTiming COMMAND test_NetworkTiming)
 
+add_executable(test_NetworkTimingLog network/test_timing_log.cpp ../src/C4NetworkTimingLog.cpp)
+target_include_directories(test_NetworkTimingLog PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_NetworkTimingLog PRIVATE spdlog::spdlog)
+add_test(NAME NetworkTimingLog COMMAND test_NetworkTimingLog)
+
 find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
 if (Python3_Interpreter_FOUND)
 	add_test(NAME NetworkBenchmark COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/network/test_netbench.py")

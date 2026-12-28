@@ -115,7 +115,11 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 	CheckCompleteCtrl(false);
 	const bool ready = iControlReady >= iTick;
 	waitingForTick = ready ? -1 : iTick;
-	if (!ready && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Wait();
+	if (!ready && Game.pNetworkStatistics)
+	{
+		Game.pNetworkStatistics->frames.Wait();
+		if (Game.pNetworkStatistics->timing) Game.pNetworkStatistics->timing->Wait();
+	}
 	if (!ready && !fHost && fRunning && fActivated && eMode == CNM_Decentral &&
 	    iWaitStart != -1 && iTargetTick < 0 && !pSyncCtrlQueue && iControlReady + 1 == iTick)
 	{
@@ -276,6 +280,8 @@ void C4GameControlNetwork::DoInput(const C4Control &Input) // by main thread
 	// pack
 	C4GameControlPacket *pCtrl = new C4GameControlPacket();
 	pCtrl->Set(iClientID, iControlSent + 1, Input);
+	if (Game.pNetworkStatistics && Game.pNetworkStatistics->timing && Input.firstPkt())
+		Game.pNetworkStatistics->timing->Sent(timeGetTime(), iControlSent + 1);
 	// client in central or async mode: send to host (will resend it to the other clients)
 	C4NetIOPacket CtrlPkt = MkC4NetIOPacket(PID_Control, *pCtrl);
 	if (eMode != CNM_Decentral)
@@ -461,7 +467,11 @@ void C4GameControlNetwork::SetRunning(bool fnRunning, int32_t inTargetTick) // b
 	assert(fEnabled);
 	// check for redundant update, stop if running (safety)
 	if (fRunning == fnRunning && iTargetTick == inTargetTick) return;
-	if (Game.pNetworkStatistics) Game.pNetworkStatistics->frames = {};
+	if (auto stats = Game.pNetworkStatistics)
+	{
+		stats->frames = {};
+		if (stats->timing) stats->timing->Reset();
+	}
 	CStdLock CtrlLock(&CtrlCSec);
 	waitingForTick = -1;
 	timing.CancelInput();
@@ -539,12 +549,24 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	const bool centralClient = eMode != CNM_Decentral && !fHost;
 	bool hasRemote = centralClient;
 	bool directHost = fHost;
+	const auto log = Game.pNetworkStatistics ? Game.pNetworkStatistics->timing.get() : nullptr;
+	int lastClient = -1;
+	std::uint32_t newestAge = UINT32_MAX;
 	for (auto client = pClients; client; client = client->pNext)
 	{
 		const auto id = client->getClientID();
 		const auto ctrl = getCtrl(id, complete.getCtrlTick());
 		if (ctrl)
+		{
 			client->AddPerf(ctrl->getTime() - iWaitStart);
+			// A late step can have a fast route now. Keep the last
+			// contributor to this particular tick for the timing log.
+			if (log && now - ctrl->getTime() < newestAge)
+			{
+				newestAge = now - ctrl->getTime();
+				lastClient = id;
+			}
+		}
 
 		if (id == iClientID) continue;
 		hasRemote = true;
@@ -601,6 +623,9 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 		Application.iGameTickDelay, pParent->ControlRate, iTargetFPS == DefaultTargetFPS ? 0 : iTargetFPS,
 		nonPlayingHost);
 	if (usedRelay && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Assist();
+	if (log && iWaitStart != -1)
+		log->Ready(complete.getCtrlTick(), iWaitStart, ready, now, transit,
+			centralClient || usedRelay ? C4ClientIDHost : lastClient, usedRelay);
 	if (C4NetworkTest::RelayPort) C4NetworkTest::OnReady(ready, iWaitStart, transit, usedRelay);
 }
 

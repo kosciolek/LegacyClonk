@@ -1022,9 +1022,13 @@ C4StartupOptionsDlg::C4StartupOptionsDlg() : C4StartupDlg(LoadResStrNoAmp(C4ResS
 	pCheck->SetToolTip(LoadResStr(C4ResStrTableKey::IDS_DESC_AUTOMATICUPDATES));
 	pCheck->SetFont(pUseFont, C4StartupFontClr, C4StartupFontClrDisabled);
 	pSheetNetwork->AddElement(pCheck);
-	// UPnP
-	pCheck = new BoolConfig{caSheetNetwork.GetFromTop(pUseFont->GetLineHeight()), LoadResStr(C4ResStrTableKey::IDS_CTL_UPNP), &Config.Network.EnableUPnP, false};
+	C4GUI::ComponentAligner checks(caSheetNetwork.GetFromTop(pUseFont->GetLineHeight()), 0, 0);
+	pCheck = new BoolConfig{checks.GetGridCell(0, 2, 0, 1), LoadResStr(C4ResStrTableKey::IDS_CTL_UPNP), &Config.Network.EnableUPnP, false};
 	pCheck->SetToolTip(LoadResStr(C4ResStrTableKey::IDS_DESC_UPNP));
+	pCheck->SetFont(pUseFont, C4StartupFontClr, C4StartupFontClrDisabled);
+	pSheetNetwork->AddElement(pCheck);
+	pCheck = new BoolConfig{checks.GetGridCell(1, 2, 0, 1), LoadResStr(C4ResStrTableKey::IDS_CTL_NETTIMING), &Config.Network.LogNetworkTiming, false};
+	pCheck->SetToolTip(LoadResStr(C4ResStrTableKey::IDS_DESC_NETTIMING));
 	pCheck->SetFont(pUseFont, C4StartupFontClr, C4StartupFontClrDisabled);
 	pSheetNetwork->AddElement(pCheck);
 	const char *szNameCfgText = LoadResStr(C4ResStrTableKey::IDS_NET_COMPUTERNAME);

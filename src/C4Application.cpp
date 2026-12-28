@@ -32,6 +32,7 @@
 #include <C4GamePadCon.h>
 #include <C4GameLobby.h>
 #include <C4Gui.h>
+#include <C4Network2Stats.h>
 #include <C4NetworkTest.h>
 #include "C4Toast.h"
 
@@ -520,6 +521,10 @@ void C4Application::Execute()
 		}
 		else
 			Game.DoSkipFrame = false;
+		if (Game.pNetworkStatistics && Game.pNetworkStatistics->timing && Game.FrameCounter != previousFrame &&
+		    Game.Control.isNetwork() && Game.Control.Network.IsRunning())
+			Game.pNetworkStatistics->timing->Step(iThisGameTick, timeGetTime(), Game.FrameCounter, iGameTickDelay,
+				Game.Control.ControlRate, Game.Control.Network.GetCtrlMode(), Game.Control.Network.getControlPreSend());
 		if (testTick) C4NetworkTest::EndTick(drawn);
 		// Sound
 		SoundSystem->Execute();

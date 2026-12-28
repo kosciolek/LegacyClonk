@@ -20,6 +20,7 @@
 #include <C4Network2Stats.h>
 
 #include <C4Game.h>
+#include <C4Log.h>
 #include <C4Player.h>
 
 #include <format>
@@ -312,6 +313,7 @@ C4Network2Stats::C4Network2Stats() : pSec1Timer(nullptr)
 	for (C4Player *pPlr = Game.Players.First; pPlr; pPlr = pPlr->Next) pPlr->CreateGraphs();
 	C4Network2Client *pClient = nullptr;
 	while ((pClient = Game.Network.Clients.GetNextClient(pClient))) pClient->CreateGraphs();
+	if (Game.Control.isNetwork() && Config.Network.LogNetworkTiming) SetTimingLog(true);
 }
 
 C4Network2Stats::~C4Network2Stats()
@@ -322,6 +324,58 @@ C4Network2Stats::~C4Network2Stats()
 	pSec1Timer->Release();
 }
 
+void C4Network2Stats::SetTimingLog(bool enabled)
+{
+	if (!enabled)
+	{
+		timing.reset();
+		return;
+	}
+	if (timing || !Game.Control.isNetwork()) return;
+	try
+	{
+		const std::string path = Config.AtUserPath(C4NetworkTimingLog::FileName);
+		if (!path.ends_with(C4NetworkTimingLog::FileName)) throw std::runtime_error("Timing log path too long");
+		timing = std::make_unique<C4NetworkTimingLog>(path, timeGetTime(), Game.Clients.getLocalID());
+	}
+	catch (const std::exception &)
+	{
+		LogNTr("Cannot open NetworkTiming.log. Check write access and close other games using this profile.");
+	}
+}
+
+// Use the message connection. A separate TCP connection may only be
+// carrying downloads. A central guest sends controls to the host alone.
+static void ForEachControlRoute(auto visit)
+{
+	const auto host = Game.Network.Clients.GetHost();
+	const bool canForward = !Game.Network.isHost() && host && host->getMsgConn() && host->getMsgConn()->isOpen();
+	const bool hostOnly = !Game.Network.isHost() && Game.Control.Network.GetCtrlMode() != CNM_Decentral;
+	for (auto client = Game.Network.Clients.GetNextClient(nullptr); client; client = client->getNext())
+	{
+		if (client->isLocal() || client->isRemoved()) continue;
+		if (!client->isHost() && (hostOnly || !client->isActivated())) continue;
+		const auto connection = client->getMsgConn();
+		const auto protocol = connection && connection->isOpen() ? connection->getProtocol() : P_NONE;
+		const auto route = protocol == P_UDP ? 'u' : protocol == P_TCP ? 't' :
+			!connection && canForward && !client->isHost() ? 'f' : 'p';
+		visit(client->getID(), route, protocol != P_NONE ? connection : nullptr);
+	}
+}
+
+void C4Network2Stats::ShowControlRoutes() const
+{
+	unsigned udp = 0, tcp = 0, forwarded = 0, pending = 0;
+	ForEachControlRoute([&](int, char route, auto)
+	{
+		if (route == 'u') ++udp;
+		else if (route == 't') ++tcp;
+		else if (route == 'f') ++forwarded;
+		else ++pending;
+	});
+	LogNTr("Current control routes, {} direct UDP, {} direct TCP, {} via host, {} pending", udp, tcp, forwarded, pending);
+}
+
 void C4Network2Stats::ExecuteFrame()
 {
 	if (Game.Control.isNetwork() && Game.Control.Network.IsRunning()) frames.Advance(timeGetTime());
@@ -330,6 +384,23 @@ void C4Network2Stats::ExecuteFrame()
 
 void C4Network2Stats::ExecuteSecond()
 {
+	if (timing && timing->Failed())
+	{
+		timing.reset();
+		LogNTr("Stopped writing NetworkTiming.log after a file error.");
+	}
+	if (timing && Game.Control.isNetwork())
+	{
+		// Record progress even while a missing control prevents advances.
+		const auto now = timeGetTime();
+		ForEachControlRoute([&](int peer, char route, const auto *connection)
+		{
+			timing->Link(now, Game.FrameCounter, peer, route,
+				connection ? connection->getPingTime() : -1, connection ? connection->getPacketLoss() : -1,
+				connection ? connection->getInputRate() : -1, connection ? connection->getOutputRate() : -1);
+		});
+		timing->Pulse(now, Game.FrameCounter, Game.Control.Network.IsRunning());
+	}
 	statFPS.RecordValue(C4Graph::ValueType(Game.FPS));
 	statNetI.RecordValue(C4Graph::ValueType(Game.Network.NetIO.getProtIRate(P_TCP) + Game.Network.NetIO.getProtIRate(P_UDP)));
 	statNetO.RecordValue(C4Graph::ValueType(Game.Network.NetIO.getProtORate(P_TCP) + Game.Network.NetIO.getProtORate(P_UDP)));

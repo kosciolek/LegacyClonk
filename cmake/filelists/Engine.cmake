@@ -200,6 +200,8 @@ src/C4Network2ResDlg.cpp
 src/C4Network2Stats.cpp
 src/C4Network2Stats.h
 src/C4NetworkFrameStats.h
+src/C4NetworkTimingLog.cpp
+src/C4NetworkTimingLog.h
 src/C4NetworkTest.cpp
 src/C4NetworkTest.h
 src/C4Network2UPnP.h
