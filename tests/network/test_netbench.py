@@ -150,6 +150,29 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(selected, drops(23, True))
         self.assertNotEqual(selected, drops(19, True))
 
+    def test_server_forwarding_to_three_other_guests_counts_as_control_traffic(self):
+        # A standalone server relays to more than two clients using
+        # PID_Fwd with an explicit recipient list and an inner control.
+        forwarded = bytes.fromhex("05 00 03 02 03 04 04 40 01 00 ff")
+
+        def drops(body, from_host=True):
+            link = netbench.Link("control-loss", 23)
+            lost = []
+            for i in range(1, 601):
+                packet = struct.pack("=BIII", 4, i, i, len(body)) + body
+                if link.delay_ms(packet, from_host) is None:
+                    lost.append(i)
+                    self.assertIsNotNone(link.delay_ms(packet, from_host))
+            return lost
+
+        expected = drops(bytes.fromhex("40 01 00 ff"))
+        self.assertTrue(expected)
+        self.assertEqual(drops(forwarded), expected)
+        self.assertEqual(drops(forwarded[:-1]), [])
+        self.assertEqual(drops(forwarded.replace(b"\x40", b"\x41")), [])
+        self.assertEqual(drops(forwarded, False), [])
+        self.assertEqual(drops(bytes.fromhex("04 01 00 04 40 01 00 ff")), [])
+
     def test_direct_group_run_needs_controls_in_both_directions(self):
         link = netbench.Link("wan", 9)
         control = struct.pack("=BIIIB", 4, 1, 1, 1, 0x40)

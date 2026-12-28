@@ -83,11 +83,13 @@ def requests(data):
     return 0, ()
 
 
-def forwarded_control(packet):
-    # Guests send PID_FwdReq to the host, even with no other guests.
-    # Recognize the test's small packets. With at most four fresh players
-    # the excluded client count, IDs and inner size each fit in one byte.
-    if len(packet) < 5 or packet[:2] != b"\x04\x01" or packet[2] > len(ROLES):
+def forwarded_control(packet, from_host):
+    # Guests send PID_FwdReq with an exclusion list. The host normally
+    # sends the inner control directly, but for more than two recipients
+    # it sends PID_Fwd with an inclusion list. The count, client IDs and
+    # inner size each fit in one byte for the benchmark's small controls.
+    prefix = b"\x05\x00" if from_host else b"\x04\x01"
+    if len(packet) < 5 or packet[:2] != prefix or packet[2] > len(ROLES):
         return False
     size_at = 3 + packet[2]
     return (len(packet) > size_at + 1 and packet[size_at] == len(packet) - size_at - 1
@@ -166,7 +168,7 @@ class Link:
         drop_control = False
         if len(data) >= 14 and data[0] == 4:
             nr, start = struct.unpack_from("=II", data, 1)
-            control = start == nr and (data[13] == 0x40 or (not from_host and forwarded_control(data[13:])))
+            control = start == nr and (data[13] == 0x40 or forwarded_control(data[13:], from_host))
             if (from_host, nr) in self.seen:
                 self.repeated += 1
             elif start == nr:
