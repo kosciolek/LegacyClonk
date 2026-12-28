@@ -89,8 +89,14 @@ public:
 		if (cleanMs < 500 || lastInterval != frameMs) return 0;
 		// With uniform one-way jitter of +/- J, the expected absolute
 		// spacing error of consecutive controls is 2J/3.
-		const int reserveMs = DispatchMs + (AverageUs() + 3 * jitterUs / 2 + 999) / 1000;
-		const int available = preSend * frameMs - reserveMs;
+		const int travelMs = (AverageUs() + 3 * jitterUs / 2 + 999) / 1000;
+		const int slack = preSend * frameMs - travelMs;
+		int available = slack - DispatchMs;
+		// The first quarter of a step is clear of the scheduled
+		// midpoint draw. Keep three ms for the event loop, and the
+		// full margin for single-step sends and later deadlines.
+		if (preSend > 1)
+			available = std::max(available, std::min(frameMs / 4, slack - 3));
 		return available >= 4 ? std::min(frameMs / 2, available) : 0;
 	}
 

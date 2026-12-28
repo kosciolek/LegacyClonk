@@ -307,7 +307,16 @@ int main()
 	assert(t.InputDelayMs(28) == 0);
 	t = {};
 	for (int i = 0; i < 100; ++i) t.Update(36, now += (i % 2 ? 34 : 22), false, 28, 1);
-	assert(t.InputDelayMs(28) >= 5 && t.InputDelayMs(28) <= 7);
+	assert(t.InputDelayMs(28) == 7);
+	// A send well before the second draw can use the shorter dispatch
+	// margin, including when a two-step budget has little room left.
+	C4ControlTiming early;
+	for (int i = 0; i < 100; ++i) early.Update(39, now += (i % 2 ? 34 : 22), false, 28, 1);
+	assert(early.InputDelayMs(28) == 5);
+	// Keep the full safety margin for a single step.
+	C4ControlTiming local;
+	for (int i = 0; i < 100; ++i) local.Update(11, now += (i % 2 ? 34 : 22), false, 28, 1);
+	assert(local.InputDelayMs(28) == 0);
 	assert(t.InputDelayMs(16) == 0);
 
 	// Input and presentation share the message loop. An early timer

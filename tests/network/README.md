@@ -89,6 +89,21 @@ An input just after the old send time can save a full 28 ms step. The benefit va
 
 With the slow-frame safeguard, the same 50 ms test returned 69.33 ms P95 to first draw and a 30.46 ms P99 step. Two 720-step repeats at 70 and 110 ms with seeds 7 and 87 had P99 steps between 30.30 and 30.76 ms. In one 70 ms run both processes had a single 43–45 ms step at frame 452 while controls were already 30–32 ms early. For a repeatable case like this, trace main-thread scheduling and buffer swaps before increasing the network lead.
 
+Keep the half-step limit when experimenting with the sampling deadline. A 21 ms limit instead of 14 ms sometimes reduced average delay, but a key that just misses the deadline has to wait for the next turn. With a standalone server and two players on LAN, P95 time to first draw rose from 42 to 54 ms and P95 to the first pixel of a walk rose from 68 to 80 ms. At 50 ms RTT and ±6 ms jitter with a playing host those numbers went from 74 to 83 ms and 100 to 108 ms. These were individual 750-step Track runs after a 60-step warmup, with `--sweep-keys --seed 23` and no loss.
+
+### Collecting keys before the midpoint draw
+
+When a stable two-player match has at least two steps of lead, a send in the first quarter of a step can leave 3 ms for the event loop. This is well before the scheduled midpoint draw at 14 ms. Later sends and one-step leads retain the 5 ms margin. The maximum delay is still half a step. Moving the deadline by 2 ms can let a key make an earlier turn, saving a full step. It can also allow sampling on a step that previously had less than the 4 ms minimum available.
+
+These are averages of four windowed Track runs per build at 70 ms RTT, ±7 ms jitter each way and no loss. Use `--sweep-keys --frames 750 --warmup 60` with seeds 7, 19, 23 and 83. Each match had 34 walking starts per player, all matched. The mean includes both players. Other columns take the worse player per match before averaging.
+
+| Direct route | Mean key to first pixel | P95 key to first pixel | P99 step | Steps with a wait |
+| --- | ---: | ---: | ---: | ---: |
+| Two players including the host | 89.3 → 84.6 ms | 112.9 → 110.1 ms | 30.68 → 30.53 ms | 5.5 → 8.25 |
+| Two guests and a standalone server | 85.6 → 82.6 ms | 110.2 → 108.6 ms | 30.50 → 30.52 ms | 1.5 → 2.25 |
+
+All eight updated direct matches had zero hitches. The four forwarded matches at the same RTT also had zero, but their deferred sends were near the middle of the step. Do not expect this adjustment to help on every link. A changing lead can have a larger effect. In one 90 ms run both guests used two steps before the change and mostly three after it, with P95 first draw rising from 88 to 98 ms. Neither run sampled in the early window.
+
 ### Two players on a separate server
 
 The host runs the game in console mode with no player and no renderer. Both players run windowed clients. The server supplies controls and simulates every step. These results use Track, 70 ms RTT on each active link, seed 23, SDL key events at varying offsets, 60 warmup frames and 530 measured steps. The baseline uses the original engine with the same test hooks and headless graphics support. The updated measurements precede any special input scheduling for a non-playing server.
