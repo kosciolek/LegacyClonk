@@ -61,6 +61,18 @@ class SuiteTests(unittest.TestCase):
                          for case in suite.CASES if "--server" in suite.arguments(case, 19, True)}
         self.assertEqual(server_routes, {False, True})
 
+    def test_suite_catches_an_isolated_freeze_even_when_percentiles_pass(self):
+        # A four-second peer interruption affected only two of 530
+        # steps. All the previous budgets still passed.
+        bad = dict(p99_ms=30.96, hitches=2, input_p95_ms=58.69, max_ms=4177.88)
+        for case in suite.CASES:
+            for windowed in (False, True):
+                args = suite.arguments(case, 23, windowed)
+                self.assertIn("--max-gap-ms", args)
+                limit = float(args[args.index("--max-gap-ms") + 1])
+                self.assertTrue(netbench.failures({"Host": bad}, {"max_ms": limit}, server=True))
+                self.assertFalse(netbench.failures({"Host": dict(bad, max_ms=65)}, {"max_ms": limit}))
+
     def test_suite_reports_worst_peer_per_metric(self):
         host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, input_p95_ms=83, input_draw_p95_ms=None)
         client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, input_p95_ms=55)

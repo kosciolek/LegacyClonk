@@ -27,6 +27,8 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
     options, queued, drawn = CASES[name]
     args = ["--scenario", "track", "--frames", "530", "--warmup", "60", "--seed", str(seed),
             "--max-p99-ms", "45" if name == "loss" else "38",
+            # A single freeze can pass P99, hitch count and input latency.
+            "--max-gap-ms", "500" if name == "loss" else "200",
             "--max-hitches", "10" if name == "loss" else "2", *options.split()]
     if host_launcher and "--server" in args:
         args.extend(["--host-launcher", str(host_launcher)])
