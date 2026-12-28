@@ -179,6 +179,28 @@ class TimingLogTests(unittest.TestCase):
         self.assertEqual(second["longest_pending_ms"], 2100)
         self.assertEqual(timing_report.read([a], last=31)["sessions"][0]["steps"], 2)
 
+    def test_compare_durations_with_unrelated_clocks_and_file_rotation(self):
+        self.write("NetworkTiming.1.log", frame(10, ms=1530) + frame(11, ms=1558))
+        self.write("NetworkTiming.log", frame(12, 105, ms=1663))
+        other = self.write("guest.log", "".join(frame(i, ms=9000 + i * 28, peer=3) for i in range(10, 13)))
+        result = timing_report.read([self.root, other], inspect=[12, 10, 11, 12])
+        a, b = result["sessions"]
+        self.assertEqual(a["spans"], [dict(first=10, last=11, duration_ms=28),
+                                      dict(first=10, last=12, duration_ms=133)])
+        self.assertEqual(b["spans"][-1], dict(first=10, last=12, duration_ms=56))
+        with redirect_stdout(io.StringIO()) as output:
+            timing_report.describe(result)
+        self.assertIn("Frames 10 to 12 took 133 ms", output.getvalue())
+
+    def test_do_not_time_across_resets_missing_steps_or_a_missing_start(self):
+        for middle in ["", frame(3, -1), frame(3, session=202)]:
+            with self.subTest(middle=middle):
+                path = self.write("guest.log", frame(2) + middle + frame(4) + frame(5))
+                for s in timing_report.read([path], inspect=[2, 4, 5])["sessions"]:
+                    self.assertEqual(s["spans"], [])
+        path = self.write("guest.log", frame(2) + frame(3))
+        self.assertEqual(timing_report.read([path], inspect=[1, 2, 3])["sessions"][0]["spans"], [])
+
     def test_inspect_the_same_step_on_other_machines_with_link_and_work_context(self):
         a = self.write("a.log",
                        "L1,101,2,236,8,1,u,77,0,2000,3100\n" + frame(9) + frame(10) +

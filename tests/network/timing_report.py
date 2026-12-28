@@ -71,6 +71,8 @@ class Session:
     def __init__(self, top, inspect):
         self.top = top
         self.inspect, self.inspected = inspect, []
+        self.anchor, self.anchor_ms = min(inspect, default=None), None
+        self.spans = []
         self.steps = self.missing = self.waits = self.assisted = 0
         self.hitches = self.with_wait = self.extra = self.overruns = self.pending = 0
         self.last_frame = self.work = None
@@ -95,6 +97,9 @@ class Session:
             self.missing += max(0, frame - self.last_frame - 1)
             if frame == self.last_frame + 1:
                 previous_work = self.work
+        # A reset or a missing step can hide a pause in the match.
+        if previous_work is None:
+            self.anchor_ms = None
         self.last_frame, self.work = frame, row.work
         self.steps += 1
         self.waits += row.waited
@@ -118,6 +123,12 @@ class Session:
         step = Step(ms, frame, row, previous_work, self.snapshots, requests)
         if frame in self.inspect:
             self.inspected.append(step)
+            # Compare durations from the same frame on each machine,
+            # even if the recordings started at different times.
+            if frame == self.anchor:
+                self.anchor_ms = ms
+            elif self.anchor_ms is not None and ms >= self.anchor_ms:
+                self.spans.append(dict(first=self.anchor, last=frame, duration_ms=ms - self.anchor_ms))
         if row.gap * 2 > row.period * 3:
             self.hitches += 1
             self.with_wait += row.waited
@@ -171,7 +182,7 @@ class Session:
                     hitches=self.hitches, with_wait=self.with_wait, extra_ms=self.extra,
                     longest_pending_ms=self.pending, overruns=self.overruns, marks=marks,
                     replay_requests=self.requests, pending_requests=self.pending_requests,
-                    inspected=[step_report(step) for step in self.inspected],
+                    inspected=[step_report(step) for step in self.inspected], spans=self.spans,
                     unavailable=sorted(self.inspect.difference(step.frame for step in self.inspected)),
                     links=[link.report(i) for i, link in sorted(self.links.items())],
                     worst=[step_report(step) for step in self.worst],
@@ -287,6 +298,8 @@ def describe(result):
                 shown.add((step["frame"], step["elapsed_ms"]))
         for frame in s["unavailable"]:
             print(f"  No interval for frame {frame}")
+        for span in s["spans"]:
+            print(f"  Frames {span['first']} to {span['last']} took {span['duration_ms']} ms")
         for row in s["inspected"] + s["worst"]:
             if (row["frame"], row["elapsed_ms"]) not in shown:
                 show_step(row)
@@ -300,7 +313,7 @@ def main():
     parser.add_argument("--last", type=int, help="last resulting frame to include")
     parser.add_argument("--top", type=int, default=5, help="show this many longest steps per session")
     parser.add_argument("--inspect", type=int, action="append", default=[], metavar="FRAME",
-                        help="also show this resulting frame in each recording, repeat for more frames")
+                        help="show this frame in each recording, repeat to time from the earliest frame")
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     args = parser.parse_args()
     try:

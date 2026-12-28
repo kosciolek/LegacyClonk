@@ -98,6 +98,19 @@ python3 -B tests/network/netbench.py --server --scenario track --profile peer-ou
 python3 -B tests/network/timing_report.py /tmp/lc-timing/Client /tmp/lc-timing/Client2 --first 61 --last 590
 ```
 
+### Measuring how far a player fell behind
+
+Repeat `--inspect` to measure the time between the earliest selected frame and each later one. Choose a starting frame before the interruption. The report skips spans that cross a reset or a missing step. Look for `spans` in the session JSON.
+
+```sh
+python3 -B tests/network/timing_report.py recordings/guest1 recordings/guest3 \
+  --inspect 190 --inspect 295 --inspect 860 --top 1
+```
+
+In one eight-guest test, a direct link failed after frame 190. Guest 1 took 3,471 ms to reach frame 295. Guest 3 took 3,285 ms. Guest 1 lost **186 ms relative to guest 3**. By frame 860 the durations were 19,264 and 19,186 ms, leaving 78 ms of that difference. This measures a change in timing. It cannot say which machine was ahead at frame 190.
+
+The start times of the recordings cancel out. Use short spans to limit clock drift between machines. Across 1,600 comparisons between pairs in 20 local matches, the largest difference from the benchmark's shared clock was 1.65 ms or less. These used frames 190, 295, 430, 700 and 860 in 128 recordings.
+
 ## Approaches ranked by expected return on effort
 
 The ranking favors a reduction in visible pauses and input delay with low risk to saved games, replays and multiplayer synchronization. Each approach needs a test that can distinguish better pacing from a deeper input queue.
