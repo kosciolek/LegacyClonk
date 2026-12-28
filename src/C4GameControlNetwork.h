@@ -88,6 +88,7 @@ protected:
 	int32_t currentTick{0};
 	std::uint32_t asyncWaitMs{0};
 	int32_t waitingForTick{-1}; // protected by CtrlCSec
+	int32_t echoedTick{-1}; // last repeated host turn, protected by CtrlCSec
 
 	// control list
 	C4GameControlPacket *pCtrlStack;

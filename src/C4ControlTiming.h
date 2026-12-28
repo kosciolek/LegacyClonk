@@ -39,11 +39,15 @@ struct C4ControlPaths
 class C4ControlRelay
 {
 public:
-	bool CanRequest(std::uint32_t now, std::uint32_t waited, int transitMs) const
+	bool CanRequest(std::uint32_t now, std::uint32_t waited, int transitMs, std::int32_t echoedTick = -1) const
 	{
 		// Allow about two round trips on slower routes.
-		const auto delay = std::clamp(4 * transitMs, 150, 1000);
-		return waited >= static_cast<std::uint32_t>(delay) && (!start || now - *start >= 1000);
+		const auto delay = static_cast<std::uint32_t>(std::clamp(4 * transitMs, 150, 1000));
+		// If the first reply could only supply part of a turn, allow
+		// one earlier retry. A complete reply may still be in flight
+		// on a slow server connection if we have heard nothing.
+		const bool partial = echoedTick >= 0 && echoedTick == firstRequest;
+		return waited >= delay && (!start || now - *start >= (partial ? delay : 1000));
 	}
 
 	bool ShouldRenew(std::uint32_t now) const
@@ -60,7 +64,11 @@ public:
 		return true;
 	}
 
-	void Start(std::uint32_t now) { start = now; }
+	void Start(std::uint32_t now, std::int32_t requestedTick = -1)
+	{
+		start = now;
+		firstRequest = requestedTick;
+	}
 	bool Active(std::uint32_t now)
 	{
 		if (start && now - *start >= Duration) start.reset();
@@ -70,6 +78,7 @@ public:
 private:
 	static constexpr std::uint32_t Duration = 2500;
 	std::optional<std::uint32_t> start;
+	std::int32_t firstRequest{-1};
 };
 
 // Local input scheduling only. All peers still execute the entire, ordered

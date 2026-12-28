@@ -168,6 +168,22 @@ int main()
 	assert(!assist.Active(wrap + 4000));
 	assert(!assist.Active(wrap));
 
+	// If another route fails at the same time, a partial reply may
+	// only help for one turn. Allow one early retry after that reply.
+	C4ControlRelay overlap;
+	overlap.Start(wrap, 77);
+	assert(!overlap.CanRequest(wrap + 500, 500, 35));
+	assert(!overlap.CanRequest(wrap + 500, 500, 35, 76));
+	assert(!overlap.CanRequest(wrap + 149, 500, 35, 77));
+	assert(!overlap.CanRequest(wrap + 150, 149, 35, 77));
+	assert(overlap.CanRequest(wrap + 150, 150, 35, 77));
+	assert(!overlap.CanRequest(wrap + 399, 500, 100, 77));
+	assert(overlap.CanRequest(wrap + 400, 500, 100, 77));
+	overlap.Start(wrap + 400);
+	assert(!overlap.CanRequest(wrap + 1399, 1300, 35, 77));
+	assert(!overlap.CanRequest(wrap + 1399, 1300, 35, 78));
+	assert(overlap.CanRequest(wrap + 1400, 1300, 35, 78));
+
 	// A stalled sender can delay healthy peers too. The host cannot
 	// help if it doesn't have the original tick either. A renewal can
 	// name a still-incomplete future tick to avoid replaying a backlog.

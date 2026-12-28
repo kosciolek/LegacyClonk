@@ -126,13 +126,14 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 		// If we have both local and host input, the host may also have
 		// the peer's packet. Use its existing request and replay path.
 		const auto now = timeGetTime();
-		if (hostRelay.CanRequest(now, now - iWaitStart, timing.AverageUs() / 1000) && MissingDirectControl(iTick))
+		if (hostRelay.CanRequest(now, now - iWaitStart, timing.AverageUs() / 1000, echoedTick) && MissingDirectControl(iTick))
 		{
 			CtrlLock.Clear();
 			if (pNetwork->Clients.SendMsgToHost(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(iTick))))
 			{
-				if (!hostRelay.Active(now)) timing.ChangeRoute();
-				hostRelay.Start(now);
+				const bool initial = !hostRelay.Active(now);
+				if (initial) timing.ChangeRoute();
+				hostRelay.Start(now, initial ? iTick : -1);
 			}
 		}
 		if (hostRelay.Active(now) && iTargetFPS == DefaultTargetFPS && pParent->ControlRate == 1)
@@ -484,6 +485,7 @@ void C4GameControlNetwork::SetRunning(bool fnRunning, int32_t inTargetTick) // b
 	waitingForTick = -1;
 	timing.CancelInput();
 	hostRelay = {};
+	echoedTick = -1;
 	iWaitStart = -1;
 	fRunning = false;
 	// set
@@ -525,6 +527,7 @@ void C4GameControlNetwork::SetCtrlMode(C4GameControlNetworkMode enMode) // by ma
 	if (eMode == enMode) return;
 	timing.CancelInput();
 	hostRelay = {};
+	echoedTick = -1;
 	{
 		CStdLock ClientLock(&ClientsCSec);
 		for (auto client = pClients; client; client = client->pNext) client->relay = {};
@@ -730,8 +733,14 @@ void C4GameControlNetwork::OnResComplete(C4Network2Res *pRes)
 void C4GameControlNetwork::HandleControl(int32_t iByClientID, const C4GameControlPacket &rPkt)
 {
 	CStdLock CtrlLock(&CtrlCSec);
-	// already got that control? just ignore
-	if (getCtrl(rPkt.getClientID(), rPkt.getCtrlTick())) return;
+	if (getCtrl(rPkt.getClientID(), rPkt.getCtrlTick()))
+	{
+		// We already had the host's own input before asking for
+		// help. A partial reply repeats that individual packet.
+		if (iByClientID == C4ClientIDHost && rPkt.getClientID() == C4ClientIDHost)
+			echoedTick = rPkt.getCtrlTick();
+		return;
+	}
 	// create copy, add to list
 	C4GameControlPacket *pCopy = new C4GameControlPacket(rPkt);
 	AddCtrl(pCopy);

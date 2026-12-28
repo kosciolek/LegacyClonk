@@ -357,6 +357,16 @@ For the mixed delays add `--route Host Client 200 30 0.1 --route Host Client2 15
 
 Startup can also change the result. In an extra four-guest test at 192 kbit/s with 150 ms RTT to the first two players, 25 ms between them and seed 23, a second burst of losses during startup triggered backup copies on all four server connections. Copies were still running when the direct link failed. The server dropped 69 packets during recovery. The three runs with seeds 7, 19 and 83 had zero recovery drops.
 
+### When two connections fail together
+
+In a four-guest game, interrupt the first pair for four seconds. Three turns later interrupt the second pair too. When the second pair asks for help, the host may lack input from the first pair. It can supply only part of the current turn. Even if that lets the requester advance once, the following turn can still be missing.
+
+An affected guest used to wait one second before asking again. The host includes its own individual input in a partial reply. A guest already had that input before asking for help, so a repeat for the exact requested turn lets it retry once after the normal repair delay. At 70 ms RTT this takes at least 150 ms. A guest still waiting for its first reply keeps the normal timeout. No new packet type is needed.
+
+In two console runs of `--case two-outages` on macOS, with seeds 7 and 23, the longest gap across the four players and the dedicated host fell from 1000–1028 to 281–282 ms. Adding seeds 19 and 83 and repeating all four with SDL key presses gave 275–284 ms across all eight updated matches. In the windowed matches the longest pause in movement was 258–263 ms. 512 of 512 key presses produced a measured walking start.
+
+Two shorter pauses can still be noticeable. In the console runs at seeds 7 and 23 the largest total time lost to hitches per machine fell from 1.26–1.28 seconds to 0.54–0.56 seconds. A separate trial with RTTs of 120 and 230 ms to the server for guests 1 and 4 had a 712 ms gap. The time before asking for help still depended on the slowest connection.
+
 ### Connecting guests with different pings
 
 The first guest can try to connect while the second is still joining. If that handshake fails, the second guest can call back before the next cleanup pass. The lookup used to find the failed attempt and reject the new connection. Failed UDP handshakes now release the address immediately. A fresh attempt still goes through the normal acceptance checks. TCP, connections with packets to recover and the retry schedule are unchanged.
