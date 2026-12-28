@@ -58,19 +58,21 @@ int main()
 		log.Link(start + 1000, 12, 1, 'u', 70, 2, 5000, 7000);
 		log.Pulse(start + 1000, 12, true);
 		log.Mark(start + 1001, 12);
+		log.Request(start + 1002, 12, 13, 3);
 		log.Reset();
 		log.Step(start + 7000, start + 7002, 13, 28, 2, 1, 4);
 		assert(!log.Failed());
 	}
 	const auto rows = Rows(file);
-	assert(rows.size() == 7);
+	assert(rows.size() == 8);
 	assert(rows[0].starts_with("F1,") && rows[0].ends_with(",2,0,10,28,-1,3,0,0,1,0,2,-1,0,0,0,-1,-1,0,-1,-1"));
 	assert(rows[1].ends_with(",2,51,11,28,51,6,2,14,1,0,2,11,1,21,2,35,1,1,-1,-1"));
 	assert(rows[2].ends_with(",2,79,12,28,28,2,0,0,1,0,2,12,0,-22,0,35,0,0,12,70"));
 	assert(rows[3].starts_with("L1,") && rows[3].ends_with(",2,1000,12,1,u,70,2,5000,7000"));
 	assert(rows[4].starts_with("P1,") && rows[4].ends_with(",2,1000,12,1,1,921,0"));
 	assert(rows[5].starts_with("M1,") && rows[5].ends_with(",2,1001,12"));
-	assert(rows[6].ends_with(",2,7000,13,28,-1,2,0,0,2,1,4,-1,0,0,0,-1,-1,0,-1,-1"));
+	assert(rows[6].starts_with("R1,") && rows[6].ends_with(",2,1002,12,13,3"));
+	assert(rows[7].ends_with(",2,7000,13,28,-1,2,0,0,2,1,4,-1,0,0,0,-1,-1,0,-1,-1"));
 
 	// Exercise real file rotation and a restart at a small byte limit.
 	const auto rotated = dir / "Rotate.log";

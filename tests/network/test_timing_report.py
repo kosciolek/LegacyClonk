@@ -54,6 +54,29 @@ class TimingLogTests(unittest.TestCase):
         self.assertEqual(second["intervals"], 0)
         self.assertIsNone(second["gap_ms"]["p95"])
 
+    def test_requests_name_the_missing_peer_even_when_the_host_finished_the_turn(self):
+        self.write("NetworkTiming.1.log", frame(7, ms=196) + "R1,101,2,360,7,7,3\n")
+        self.write("NetworkTiming.log",
+                   "R1,101,2,517,7,7,1\nM1,101,2,518,7\n" +
+                   frame(8, 400, True, ms=596).replace(",35,1,1,", ",35,0,1,") +
+                   "R1,101,2,600,8,7,4\n" + frame(9, ms=624) +
+                   "R1,101,2,801,9,9,5\n")
+        report = timing_report.read([self.root], inspect=[8, 9])
+        self.assertEqual(report["skipped_rows"], 0)
+        session, = report["sessions"]
+        self.assertEqual(session["replay_requests"], 4)
+        step, next_step = session["inspected"]
+        self.assertEqual(step["last_peer"], 0)
+        self.assertEqual(step["replay_requests"], [{"offset_ms": -236, "peer": 3},
+                                                   {"offset_ms": -79, "peer": 1}])
+        self.assertEqual(session["marks"][0]["worst_step"], step)
+        self.assertEqual(next_step["replay_requests"], [])
+        self.assertEqual(session["pending_requests"], [{"frame": 9, "tick": 9, "peer": 5, "elapsed_ms": 801}])
+        with redirect_stdout(io.StringIO()) as output:
+            timing_report.describe(report)
+        self.assertIn("-236 ms  asked host for tick 7, missing peer 3", output.getvalue())
+        self.assertIn("frame 9, asked host for tick 9, missing peer 5", output.getvalue())
+
     def test_mark_keeps_nearby_link_samples_when_top_gap_changes(self):
         self.write("NetworkTiming.1.log",
                    "L1,101,2,500,17,1,u,71,0,1800,1200\n"

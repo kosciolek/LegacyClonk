@@ -10,7 +10,7 @@ from pathlib import Path
 ROUTES = {"u": "udp", "t": "tcp", "f": "forwarded", "p": "pending"}
 Frame = namedtuple("Frame", "period gap work draws draw_gap rate mode lead tick waited ready resume "
                             "transit last assisted queue input_ms")
-Step = namedtuple("Step", "ms frame row previous_work snapshots")
+Step = namedtuple("Step", "ms frame row previous_work snapshots requests")
 
 
 def distribution(counts):
@@ -63,7 +63,8 @@ def step_report(step):
                 input_ms=row.input_ms if row.input_ms >= 0 else None,
                 previous_work_ms=step.previous_work, work_ms=row.work, draw_gap_ms=row.draw_gap,
                 last_peer=row.last, assisted=bool(row.assisted), transit_ms=row.transit,
-                lead=row.lead, mode=row.mode, rate=row.rate, period_ms=row.period, routes=routes)
+                lead=row.lead, mode=row.mode, rate=row.rate, period_ms=row.period, routes=routes,
+                replay_requests=step.requests)
 
 
 class Session:
@@ -77,6 +78,8 @@ class Session:
         self.worst = []
         self.marks = []
         self.first_pending_mark = 0
+        self.requests = 0
+        self.pending_requests = []
         self.links = defaultdict(Link)
         self.snapshots = ([], [])
         self.snapshot_ms = None
@@ -84,6 +87,7 @@ class Session:
                                            "queue_ms", "lead_frames", "late_ms", "resume_ms")}
 
     def add_frame(self, ms, frame, row):
+        pending_requests, self.pending_requests = self.pending_requests, []
         pending = range(self.first_pending_mark, len(self.marks))
         self.first_pending_mark = len(self.marks)
         previous_work = None
@@ -109,7 +113,9 @@ class Session:
             self.recent.clear()
             return
         self.hist["gap_ms"][row.gap] += 1
-        step = Step(ms, frame, row, previous_work, self.snapshots)
+        requests = [dict(offset_ms=r["elapsed_ms"] - ms, peer=r["peer"]) for r in pending_requests
+                    if r["tick"] == row.tick and r["frame"] + 1 == frame and ms - row.gap <= r["elapsed_ms"] <= ms]
+        step = Step(ms, frame, row, previous_work, self.snapshots, requests)
         if frame in self.inspect:
             self.inspected.append(step)
         if row.gap * 2 > row.period * 3:
@@ -147,6 +153,9 @@ class Session:
             self.overruns = max(self.overruns, lost)
             if running and waiting:
                 self.pending = max(self.pending, age)
+        elif tag == "R1":
+            self.requests += 1
+            self.pending_requests.append(dict(frame=frame, tick=data[0], peer=data[1], elapsed_ms=ms))
         elif tag == "M1":
             # A user will generally mark a pause just after noticing it.
             recent = (step for step in self.recent if 0 <= ms - step.ms <= 10_000)
@@ -161,6 +170,7 @@ class Session:
                     missing_frames=self.missing, waits=self.waits, assisted=self.assisted,
                     hitches=self.hitches, with_wait=self.with_wait, extra_ms=self.extra,
                     longest_pending_ms=self.pending, overruns=self.overruns, marks=marks,
+                    replay_requests=self.requests, pending_requests=self.pending_requests,
                     inspected=[step_report(step) for step in self.inspected],
                     unavailable=sorted(self.inspect.difference(step.frame for step in self.inspected)),
                     links=[link.report(i) for i, link in sorted(self.links.items())],
@@ -197,7 +207,7 @@ def read(paths, first=0, last=None, top=5, inspect=()):
                 # A crash can leave a partial row. Never echo unknown content.
                 try:
                     tag, *parts = raw.decode("ascii").strip().split(",")
-                    if len(parts) != {"F1": 21, "L1": 10, "P1": 8, "M1": 4}[tag]:
+                    if len(parts) != {"F1": 21, "L1": 10, "P1": 8, "M1": 4, "R1": 6}[tag]:
                         raise ValueError
                     if tag == "L1":
                         route = ROUTES[parts[5]]
@@ -232,6 +242,9 @@ def describe(result):
         # A forwarded contributor has no RTT of its own. Show the
         # server link and any link with repairs in either snapshot.
         relevant = {row["last_peer"]}
+        for request in row["replay_requests"]:
+            relevant.update((0, request["peer"]))
+            print(f"    {request['offset_ms']:+d} ms  asked host for tick {row['tick']}, missing peer {request['peer']}")
         for r in row["routes"]:
             if r["requests"]:
                 relevant.add(r["peer"])
@@ -249,6 +262,10 @@ def describe(result):
               f"{s['missing_frames']} missing, {s['overruns']} log overruns")
         print(f"  {s['hitches']} hitches, {s['with_wait']} with a wait, {s['extra_ms']} ms extra, "
               f"{s['assisted']} assisted steps, longest pending sample {s['longest_pending_ms']} ms")
+        if s["replay_requests"]:
+            print(f"  {s['replay_requests']} requests for the host to replay a turn")
+        for r in s["pending_requests"]:
+            print(f"  No following step for frame {r['frame']}, asked host for tick {r['tick']}, missing peer {r['peer']}")
         for key in ("gap_ms", "input_ms", "queue_ms", "draw_gap_ms", "work_ms", "late_ms", "resume_ms", "lead_frames"):
             dist = s[key]
             if dist["samples"]:

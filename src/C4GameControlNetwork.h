@@ -22,6 +22,7 @@
 #include "C4Network2.h"
 
 #include <atomic>
+#include <optional>
 
 // constants
 const int32_t C4ControlBacklog = 100, // (ctrl ticks)
@@ -162,7 +163,7 @@ public:
 protected:
 	bool CanSamplePlayerInput() const;
 	bool HasTwoPlayerUDP() const;
-	bool MissingDirectControl(int32_t tick);
+	std::optional<int32_t> MissingDirectControl(int32_t tick);
 
 	// clients
 	void AddClient(int32_t iClientID, const char *szName); // by main thread

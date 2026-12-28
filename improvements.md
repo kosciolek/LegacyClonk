@@ -19,6 +19,10 @@ A separate server can be farther away than the two players are from each other. 
 
 **A hitch** is a gap longer than 42 ms at the usual 28 ms simulation step. A key can take several steps to appear even when movement is smooth. The first draw can show an intermediate position. The full draw shows the latest simulated position.
 
+## If you notice a pause
+
+Turn on **Options → Network → Log network timing** or enter `/netlog on` for one match. Enter `/netlog mark` when you notice a pause, then `/netlog off` after the match has resumed. Collect **NetworkTiming.log** and any numbered copies from the [user folder](tests/network/README.md#recording-a-real-match). Keep each machine's files separate. One player's log helps, and both players plus the server give a better view. The logs stay on each machine and use at most 50 MB per profile.
+
 ## What changed in play
 
 | Improvement | Observed gain | Cost or limitation |
@@ -62,6 +66,7 @@ A separate server can be farther away than the two players are from each other. 
 | Show nearby connection data for each marked pause and longest step | In a four-guest test, frame 153 had a 110 ms gap. The report shows a forwarded player with no direct RTT and three fragment requests on the server link. Verified 4,396 surrounding link samples in 86 recordings. | Uses the same files. Once-a-second measurements can miss short bursts or pick up unrelated repairs. |
 | Include a pause still in progress at `/netlog mark` | Across three real games, marks at frame 79 identified 257–269 ms gaps ending at frame 80. | The next step must finish while recording. A larger pause in the preceding ten seconds can still take priority. |
 | Compare the same frames across recordings with `timing_report.py --inspect` | One interruption gave the two players and server a 263, 280 and 252 ms gap at frames 77, 78 and 80 respectively. A single frame could miss most of the incident. | Select recordings from the same game. The tool compares frame numbers and keeps each machine's own clock. |
+| Show which peer was missing when a player asked for help | In six matches the report matched all 19 live requests to their turns. In 12 cases the completed turn showed the host as the last source. | Only the first missing direct peer is recorded. A request alone cannot tell which end of the connection failed. |
 | `/chart timing` in chat | Recent step and draw rates, P99 and longest gap, hitches that included a control wait, control rate and lead. Also shows current direct UDP, TCP, forwarded and pending control routes. | Timing covers the last 180 steps, about five seconds. Routes are a local snapshot. A wait can explain only part of a gap. |
 | Identify when the host filled a gap on a direct connection | `/chart timing` and the test reports can explain a delay even when both connections show direct UDP. During one four-guest outage, only the affected players needed help, on 208 and 207 of 530 steps. | The count covers missing direct inputs while assistance is active. Ordinary forwarding has its own route indicator. |
 | [Local multiplayer benchmark](tests/network/netbench.py) | Runs real clients with a playing host or a separate server. Reproduces delay, jitter, loss and route failures. Checks controls and selected game state every step. | Needs game data. Local simulation cannot reproduce every Internet path, machine or desync. |

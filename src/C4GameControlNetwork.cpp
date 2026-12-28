@@ -126,11 +126,15 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 		// If we have both local and host input, the host may also have
 		// the peer's packet. Use its existing request and replay path.
 		const auto now = timeGetTime();
-		if (hostRelay.CanRequest(now, now - iWaitStart, timing.AverageUs() / 1000, echoedTick) && MissingDirectControl(iTick))
+		const auto missing = hostRelay.CanRequest(now, now - iWaitStart, timing.AverageUs() / 1000, echoedTick)
+		                   ? MissingDirectControl(iTick) : std::nullopt;
+		if (missing)
 		{
 			CtrlLock.Clear();
 			if (pNetwork->Clients.SendMsgToHost(MkC4NetIOPacket(PID_ControlReq, C4PacketControlReq(iTick))))
 			{
+				if (Game.pNetworkStatistics && Game.pNetworkStatistics->timing)
+					Game.pNetworkStatistics->timing->Request(now, Game.FrameCounter, iTick, *missing);
 				const bool initial = !hostRelay.Active(now);
 				if (initial) timing.ChangeRoute();
 				hostRelay.Start(now, initial ? iTick : -1);
@@ -143,19 +147,19 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 	return ready;
 }
 
-bool C4GameControlNetwork::MissingDirectControl(int32_t tick)
+std::optional<int32_t> C4GameControlNetwork::MissingDirectControl(int32_t tick)
 {
 	// CtrlReady holds CtrlCSec. Resource loading or a missing control
 	// from the host itself cannot be helped by another copy via the host.
-	if (getCtrl(C4ClientIDAll, tick) || !getCtrl(iClientID, tick) || !getCtrl(C4ClientIDHost, tick)) return false;
+	if (getCtrl(C4ClientIDAll, tick) || !getCtrl(iClientID, tick) || !getCtrl(C4ClientIDHost, tick)) return std::nullopt;
 	CStdLock ClientLock(&ClientsCSec);
 	for (auto client = pClients; client; client = client->pNext)
 	{
 		const auto id = client->getClientID();
 		if (getCtrl(id, tick)) continue;
-		if (const auto peer = pNetwork->Clients.GetClientByID(id); peer && peer->getMsgConn()) return true;
+		if (const auto peer = pNetwork->Clients.GetClientByID(id); peer && peer->getMsgConn()) return id;
 	}
-	return false;
+	return std::nullopt;
 }
 
 bool C4GameControlNetwork::CtrlOverflow(int32_t iTick) const

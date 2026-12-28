@@ -50,7 +50,7 @@ struct C4NetworkTimingLog::Output
 		log->set_error_handler([this](const std::string &) { failed = true; });
 		log->set_pattern("%v");
 		log->set_level(spdlog::level::debug);
-		// Flush on the worker once per second and at manual marks.
+		// Flush on the worker once per second, at marks and when asking for help.
 		// Calling flush() directly can block the simulation.
 		log->flush_on(spdlog::level::info);
 	}
@@ -141,4 +141,9 @@ void C4NetworkTimingLog::Pulse(std::uint32_t now, int frame, bool running)
 void C4NetworkTimingLog::Mark(std::uint32_t now, int frame)
 {
 	output->log->info("M1,{},{},{},{}", session, local, now - origin, frame);
+}
+
+void C4NetworkTimingLog::Request(std::uint32_t now, int frame, int tick, int missingPeer)
+{
+	output->log->info("R1,{},{},{},{},{},{}", session, local, now - origin, frame, tick, missingPeer);
 }

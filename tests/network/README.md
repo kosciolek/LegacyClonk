@@ -17,7 +17,7 @@ LegacyClonk runs the same game on each machine. In the default decentralized mod
 
 ## Recording a real match
 
-On each machine, turn on **Options → Network → Log network timing**. This option is off by default. For a server without a menu, set `LogNetworkTiming=true` under `[Network]` before launching it. Each machine records its own view. If possible, collect files from both guests and the server. A single guest's file is useful too.
+On each machine, turn on **Options → Network → Log network timing**. This option is off by default. Update the game's `System.c4g` along with the binary to get the option text. For a server without a menu, set `LogNetworkTiming=true` under `[Network]` before launching it. Each machine records its own view. If possible, collect files from both guests and the server. A single guest's file is useful too.
 
 | Local chat or server command | Effect |
 | --- | --- |
@@ -34,9 +34,9 @@ These commands stay on the local machine and leave the saved option unchanged. W
 | Windows | `%APPDATA%\LegacyClonk\` |
 | Linux | `~/.legacyclonk/` |
 
-Custom profiles use `UserPath` under `[General]`. A launcher can also set a private home folder. Only one instance can record in the same profile at a time.
+Custom profiles use `UserPath` under `[General]`. A launcher can also set a private home folder. Only one instance can record in the same profile at a time. The local macOS `./run.sh` used for these tests writes under `mac-local/profile/Library/Application Support/LegacyClonk/`.
 
-The five files use up to 10,000,000 bytes each, **50 MB total**. A background thread writes the rows and flushes about once a second and at marks. If the disk falls behind, the queue can discard older rows. A crash can lose the tail. A file error stops logging. Turning the option off leaves existing files on disk.
+The five files use up to 10,000,000 bytes each, **50 MB total**. A background thread writes the rows and flushes about once a second, at marks and when requesting a replay. If the disk falls behind, the queue can discard older rows. A crash can lose the tail. A file error stops logging. Turning the option off leaves existing files on disk.
 
 The log contains a random number for each recording, numerical peer IDs, relative times, frame and control numbers, timing and route statistics. It records when a local control batch reached its turn. It excludes names, addresses, chat text, key values, game content and absolute timestamps. Files stay local until you share them.
 
@@ -79,7 +79,14 @@ For each marked pause and each of the longest steps, `timing_report.py` shows th
 * **F1** records a completed step. It includes the resulting frame, target step duration, gap since the last advance, work through graphics, draws and longest draw interval, control rate, mode, lead, control tick, waits, readiness, resume delay, transit estimate, last contributing peer, host assistance and input times. Work excludes sound. The first step after a reset has no gap. Steps between control ticks have no deadline. The latest contributor can include the local machine and can be ambiguous within one millisecond. A complete turn from the host identifies the host.
 * **L1** samples each control route about once a second. It gives the remote peer, UDP, TCP, forwarding or pending status, last round trip, requested fragments including retries and approximate bytes per second in and out. A forwarded peer has no separate connection statistics. Check the host route as well. A request count is a snapshot of a completed interval. It cannot give an exact packet loss percentage.
 * **P1** reports progress once a second, even while waiting. The report shows the longest sampled time since an advance while a control was missing. A gap without an ending frame has no completed step to measure. Check overruns and missing frames before drawing conclusions. Pausing or resynchronizing resets the interval.
-* **M1** marks a frame manually. All four row types start with the recording ID, local client number, elapsed milliseconds and frame. Recording IDs are local. Match frames across machines in the same game.
+* **M1** marks a frame manually.
+* **R1** records a guest's request for the host to replay a turn during live play. It includes the tick and the first missing directly connected peer found before the request. There can be several missing inputs. This does not identify which direction, connection or machine caused a delay. A renewal of ongoing assistance does not count as a new missing turn.
+
+All row types start with the recording ID, local client number, elapsed milliseconds and frame. Recording IDs are local. Match frames across machines in the same game.
+
+In a four-guest test, frame 201 on peer 4 had a gap of 271 ms. Peer 0, the host, supplied the complete turn. The report now shows that 74 ms before the step finished, peer 4 was still missing peer 3's input for tick 200. The preceding step shows another useful distinction. When the same guest requested tick 199, it was missing peer 2, which was waiting on a different connection. A missing input can be a consequence of a pause somewhere else.
+
+In six matches with 25 recordings on macOS, the relay saw all 19 logged requests for the corresponding turns. For every request the host's own message had already arrived and the named player's direct message had yet to arrive in the simulation. The final contributor was the host in 12 of these steps. The other seven steps showed another player as the last source.
 
 `queue_ms` measures from the oldest local player control in a batch to submission. `input_ms` measures from that same point until the game consumes the corresponding turn. It excludes time before input entered the game queue. A control can have no visible effect or be skipped in asynchronous mode. For visible motion use the [windowed movement test](#time-to-the-first-pixel-of-a-walk).
 

@@ -37,6 +37,7 @@ public:
 	void Link(std::uint32_t now, int frame, int peer, char route, int ping, int requests, int in, int out);
 	void Pulse(std::uint32_t now, int frame, bool running);
 	void Mark(std::uint32_t now, int frame);
+	void Request(std::uint32_t now, int frame, int tick, int missingPeer);
 
 private:
 	struct Output;
