@@ -110,9 +110,24 @@ int main()
 			takeover.Update(takeover.GuestTransit(75, 13, 135, 28), 100 + i * 28, false, 28, 1);
 		assert(takeover.PreSend() == 1);
 		takeover.ChangeRoute();
+		// During the wait for replay, expand at most one step per
+		// retry. Even an inflated pong cannot fill the whole queue.
+		auto filling = takeover;
+		filling.PrepareRelay(-1, 28);
+		assert(filling.PreSend() == 1);
+		for (int step = 2; step <= 8; ++step)
+		{
+			filling.PrepareRelay(after, 28);
+			assert(filling.PreSend() == std::min(step, 6));
+		}
 		takeover.Update(takeover.GuestTransit(after, -1, 0, 28), 7500, true, 28, 1);
 		assert(takeover.PreSend() == 6);
 	}
+	C4ControlTiming normalRelay;
+	normalRelay.Update(35, 100, false, 28, 1);
+	normalRelay.ChangeRoute();
+	normalRelay.PrepareRelay(70, 28);
+	assert(normalRelay.PreSend() == 2);
 
 	// A single repaired server turn can also hold up the pong.
 	// Return to the usual budget through the normal jitter filter

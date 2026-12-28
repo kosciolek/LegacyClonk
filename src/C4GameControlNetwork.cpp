@@ -135,6 +135,9 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 				hostRelay.Start(now);
 			}
 		}
+		if (hostRelay.Active(now) && iTargetFPS == DefaultTargetFPS && pParent->ControlRate == 1)
+			if (auto host = pNetwork->Clients.GetHost(); host && host->getMsgConn())
+				timing.PrepareRelay(host->getMsgConn()->getPingTime(), Application.iGameTickDelay);
 	}
 	return ready;
 }

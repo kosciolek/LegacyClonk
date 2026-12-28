@@ -172,6 +172,17 @@ public:
 		cleanMs = stableMs = lastInterval = 0;
 	}
 
+	// With a short player route there may be only one tick waiting
+	// on the server. Keep feeding it during the request round trip
+	// so the next tick does not stall again. Send one extra tick per
+	// retry, within the same rise limit used on a route change.
+	void PrepareRelay(int ping, int frameMs)
+	{
+		if (!serverSteps || ping < 0 || preSend >= MaxPreSend) return;
+		const int cap = AverageUs() / 1000 + (serverSteps + 2) * frameMs;
+		if (std::min(ping, cap) + DispatchMs > preSend * frameMs) ++preSend;
+	}
+
 	// A host replay can outlast the outage while ordered UDP drains
 	// old controls. Start measuring recovery from the last use of help.
 	void HostReplay() { sinceReplayMs = 0; }

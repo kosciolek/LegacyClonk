@@ -279,6 +279,12 @@ With the same nine seeds, dropping only 2% of original controls using `--profile
 
 Use `python3 -B tests/network/suite.py --case distant-server` for the stable part of this match with no loss. It measures 530 steps after 180 warmup steps. The P95 limits are 90 ms for input execution or 100 ms for the first draw with `--sweep-keys`. Both variants also check the other player's execution against a 110 ms limit.
 
+### Keeping the relay supplied during an interruption
+
+When the nearby players send just one turn ahead, a broken direct link can cause two pauses. They wait for the host to replay the missing turn. Then the host has to wait for them to send the next one over the slower connection. While waiting for that first reply, each guest can now send one more future turn per retry through the usual input queue. The increase is limited by the host ping, the steps saved on the direct route plus two, and the 15-step maximum. This only applies when the guest was using spare time from the server.
+
+Repeat the distant-server test with `--warmup 180 --frames 1050 --profile peer-outage`, replacing `--link 150 15 0` with `--route Host Client 150 15 0 --route Host Client2 150 15 0`. Keep the 25 ms player link. During the four-second outage, the slower guest's extra time in hitches averaged 570 ms originally, 485 ms with the shorter input queue, and 327 ms with the extra sends. Its average longest gap was 512, 360 and 355 ms. The host had eight hitches across three runs instead of seven. Its average extra time fell from 350 to 183 ms. The next few keys can spend longer in the queue. With a restricted upload the replay burst can still overwhelm the server. At 96 kbit/s with a 100 ms queue, one 720-step match with seed 23 saw 383 queue drops instead of 259. Extra time in the worse guest's pauses rose from 2.85 to 3.38 seconds.
+
 ### Connecting guests with different pings
 
 The first guest can try to connect while the second is still joining. If that handshake fails, the second guest can call back before the next cleanup pass. The lookup used to find the failed attempt and reject the new connection. Failed UDP handshakes now release the address immediately. A fresh attempt still goes through the normal acceptance checks. TCP, connections with packets to recover and the retry schedule are unchanged.
