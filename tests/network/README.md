@@ -51,7 +51,9 @@ python3 -B tests/network/timing_report.py recordings/guest1 recordings/guest2 re
 python3 -B tests/network/timing_report.py NetworkTiming.log --first 1500 --last 1800 --top 10 --json
 ```
 
-Look for a mark and compare the same frame on each machine. Each mark reports the largest gap in the previous ten seconds, up to 500 intervals. A positive `ready_ms` means the controls arrived after the first attempt to advance. A high `resume_ms` means more time passed before the game consumed them. If they were ready early, check work on the previous step, draw gaps and other peers. A long step can have several causes.
+Look for a mark and compare the same frame on each machine. Each mark reports the largest gap in the previous ten seconds, up to 500 intervals. It can also include the gap in progress when you entered `/netlog mark`. The ongoing gap must already be longer than one and a half normal steps when marked. The next frame records its full duration once play resumes. A pause or reset clears the interval. If the recording ends before that frame, check `longest_pending_ms`.
+
+A positive `ready_ms` means the controls arrived after the first attempt to advance. A high `resume_ms` means more time passed before the game consumed them. If they were ready early, check work on the previous step, draw gaps and other peers. A long step can have several causes.
 
 For each marked pause and each of the longest steps, `timing_report.py` shows the nearest link samples before and after the advance, up to 1.5 seconds away. The signed offsets are relative to the end of the gap. It shows the last contributor, the server for a forwarded contributor, and any link with repair requests. The `--json` report keeps both snapshots for all peers under `worst[].routes` and `marks[].worst_step.routes`, including traffic rates. Missing samples stay absent. Requests count fragments during a statistics interval and may include other messages. A nearby repair alone cannot identify the cause of the pause.
 

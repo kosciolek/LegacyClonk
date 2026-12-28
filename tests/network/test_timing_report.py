@@ -11,10 +11,12 @@ import unittest
 import timing_report
 
 
-def frame(number, gap=28, waited=False, session=101, assisted=None):
+def frame(number, gap=28, waited=False, session=101, assisted=None, ms=None):
     if assisted is None:
         assisted = waited
-    return (f"F1,{session},2,{number*28},{number},28,{gap},3,2,14,1,0,2,{number-1},"
+    if ms is None:
+        ms = number * 28
+    return (f"F1,{session},2,{ms},{number},28,{gap},3,2,14,1,0,2,{number-1},"
             f"{int(waited)},{37 if waited else -18},0,35,1,{int(assisted)},4,60\n")
 
 
@@ -95,6 +97,34 @@ class TimingLogTests(unittest.TestCase):
         session, = timing_report.read([path])["sessions"]
         self.assertIsNone(session["marks"][0]["worst_step"])
         self.assertEqual(session["worst"][0]["routes"], [])
+
+    def test_mark_while_waiting_includes_an_already_long_gap_across_rotation(self):
+        self.write("NetworkTiming.1.log", frame(10) +
+                   "M1,101,2,300,10\n"  # only 20 ms into the next step
+                   "M1,101,2,350,10\n"
+                   "M1,101,2,430,10\n")
+        self.write("NetworkTiming.log",
+                   frame(11, 240, True, ms=520) +
+                   "L1,101,2,680,16,1,u,77,2,2000,3100\n" + frame(40, 300, True))
+        report = timing_report.read([self.root], top=1)
+        session, = report["sessions"]
+        self.assertEqual(session["worst"][0]["frame"], 40)
+        early, first, second = session["marks"]
+        self.assertEqual(early["worst_frame"], 10)
+        for mark in (first, second):
+            self.assertEqual((mark["worst_frame"], mark["gap_ms"]), (11, 240))
+            self.assertEqual(mark["worst_step"]["routes"][0]["requests"], 2)
+        with redirect_stdout(io.StringIO()) as output:
+            timing_report.describe(report)
+        self.assertEqual(output.getvalue().count("in progress at mark"), 2)
+        self.assertEqual(output.getvalue().count("Frame 11  gap 240 ms"), 1)
+
+    def test_mark_does_not_follow_a_reset_or_a_missing_frame(self):
+        path = self.write("Client.log",
+                          frame(10) + "M1,101,2,360,10\n" + frame(11, -1, ms=380) +
+                          frame(12, 280, ms=660) + "M1,101,2,750,12\n" + frame(22, 400, ms=1312))
+        session, = timing_report.read([path])["sessions"]
+        self.assertEqual([m["worst_frame"] for m in session["marks"]], [10, 12])
 
     def test_link_change_incomplete_wait_and_damaged_tail(self):
         file = self.write("Client.log", frame(10) + frame(13) +

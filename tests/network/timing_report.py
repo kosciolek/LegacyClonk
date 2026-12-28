@@ -72,6 +72,7 @@ class Session:
         self.recent = deque(maxlen=500)
         self.worst = []
         self.marks = []
+        self.first_pending_mark = 0
         self.links = defaultdict(Link)
         self.snapshots = ([], [])
         self.snapshot_ms = None
@@ -79,6 +80,8 @@ class Session:
                                            "queue_ms", "lead_frames", "late_ms", "resume_ms")}
 
     def add_frame(self, ms, frame, row):
+        pending = range(self.first_pending_mark, len(self.marks))
+        self.first_pending_mark = len(self.marks)
         previous_work = None
         if self.last_frame is not None and row.gap >= 0:
             self.missing += max(0, frame - self.last_frame - 1)
@@ -102,11 +105,19 @@ class Session:
             self.recent.clear()
             return
         self.hist["gap_ms"][row.gap] += 1
+        step = Step(ms, frame, row, previous_work, self.snapshots)
         if row.gap * 2 > row.period * 3:
             self.hitches += 1
             self.with_wait += row.waited
             self.extra += row.gap - row.period
-        step = Step(ms, frame, row, previous_work, self.snapshots)
+            # A user can mark a stall before the blocked step finishes.
+            # Include it only if it was already a hitch at mark time.
+            for i in pending:
+                previous, when, worst = self.marks[i]
+                elapsed = when - (ms - row.gap)
+                if (frame == previous + 1 and when <= ms and elapsed * 2 > row.period * 3
+                        and (worst is None or row.gap >= worst.row.gap)):
+                    self.marks[i] = previous, when, step
         self.recent.append(step)
         if len(self.worst) < self.top or row.gap > self.worst[-1].row.gap:
             self.worst.append(step)
@@ -236,9 +247,11 @@ def describe(result):
                   f"peak requested fragments {requests if requests is not None else 'n/a'}")
         shown = set()
         for mark in s["marks"]:
-            print(f"  Mark at frame {mark['frame']}, longest recent gap {duration(mark['gap_ms'])}"
-                  + (f" at frame {mark['worst_frame']}" if mark["worst_frame"] is not None else ""))
             step = mark["worst_step"]
+            ongoing = step and step["elapsed_ms"] > mark["elapsed_ms"]
+            print(f"  Mark at frame {mark['frame']}, longest recent gap {duration(mark['gap_ms'])}"
+                  + (f" at frame {mark['worst_frame']}" if mark["worst_frame"] is not None else "")
+                  + (" (in progress at mark)" if ongoing else ""))
             if step and (step["frame"], step["elapsed_ms"]) not in shown:
                 show_step(step)
                 shown.add((step["frame"], step["elapsed_ms"]))
