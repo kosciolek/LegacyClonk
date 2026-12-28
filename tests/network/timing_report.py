@@ -10,6 +10,7 @@ from pathlib import Path
 ROUTES = {"u": "udp", "t": "tcp", "f": "forwarded", "p": "pending"}
 Frame = namedtuple("Frame", "period gap work draws draw_gap rate mode lead tick waited ready resume "
                             "transit last assisted queue input_ms")
+Step = namedtuple("Step", "ms frame row previous_work snapshots")
 
 
 def distribution(counts):
@@ -45,6 +46,23 @@ class Link:
                     max_out_bytes_s=self.out_rate if self.out_rate >= 0 else None)
 
 
+def step_report(step):
+    row = step.row
+    routes = []
+    for snapshot in step.snapshots:
+        for ms, peer, route, ping, requests, incoming, outgoing in snapshot:
+            if abs(ms - step.ms) <= 1500:
+                routes.append(dict(offset_ms=ms - step.ms, peer=peer, route=route,
+                                   ping_ms=ping if ping >= 0 else None, requests=requests if requests >= 0 else None,
+                                   in_bytes_s=incoming if incoming >= 0 else None,
+                                   out_bytes_s=outgoing if outgoing >= 0 else None))
+    return dict(frame=step.frame, elapsed_ms=step.ms, gap_ms=row.gap, waited=bool(row.waited),
+                ready_ms=row.ready if row.tick >= 0 else None, resume_ms=row.resume,
+                previous_work_ms=step.previous_work, work_ms=row.work, draw_gap_ms=row.draw_gap,
+                last_peer=row.last, assisted=bool(row.assisted), transit_ms=row.transit,
+                lead=row.lead, mode=row.mode, rate=row.rate, period_ms=row.period, routes=routes)
+
+
 class Session:
     def __init__(self, top):
         self.top = top
@@ -55,6 +73,8 @@ class Session:
         self.worst = []
         self.marks = []
         self.links = defaultdict(Link)
+        self.snapshots = ([], [])
+        self.snapshot_ms = None
         self.hist = {k: Counter() for k in ("gap_ms", "work_ms", "draw_gap_ms", "input_ms",
                                            "queue_ms", "lead_frames", "late_ms", "resume_ms")}
 
@@ -86,14 +106,11 @@ class Session:
             self.hitches += 1
             self.with_wait += row.waited
             self.extra += row.gap - row.period
-        self.recent.append((ms, frame, row.gap))
-        if len(self.worst) < self.top or row.gap > self.worst[-1]["gap_ms"]:
-            self.worst.append(dict(frame=frame, elapsed_ms=ms, gap_ms=row.gap, waited=bool(row.waited),
-                                   ready_ms=row.ready if row.tick >= 0 else None, resume_ms=row.resume,
-                                   previous_work_ms=previous_work, work_ms=row.work, draw_gap_ms=row.draw_gap,
-                                   last_peer=row.last, assisted=bool(row.assisted), transit_ms=row.transit,
-                                   lead=row.lead, mode=row.mode, rate=row.rate, period_ms=row.period))
-            self.worst.sort(key=lambda r: -r["gap_ms"])
+        step = Step(ms, frame, row, previous_work, self.snapshots)
+        self.recent.append(step)
+        if len(self.worst) < self.top or row.gap > self.worst[-1].row.gap:
+            self.worst.append(step)
+            self.worst.sort(key=lambda s: -s.row.gap)
             del self.worst[self.top:]
 
     def add(self, tag, ms, frame, data):
@@ -101,6 +118,13 @@ class Session:
             self.add_frame(ms, frame, Frame(*data))
         elif tag == "L1":
             self.links[data[0]].add(*data[1:])
+            # Each retained step shares its previous link snapshot and
+            # a list filled by the next one, even across a file rotation.
+            # The engine uses one timestamp for all links in a sample.
+            if self.snapshot_ms != ms:
+                self.snapshot_ms = ms
+                self.snapshots = self.snapshots[1], []
+            self.snapshots[0].append((ms, *data))
         elif tag == "P1":
             running, waiting, age, lost = data
             self.overruns = max(self.overruns, lost)
@@ -108,16 +132,20 @@ class Session:
                 self.pending = max(self.pending, age)
         elif tag == "M1":
             # A user will generally mark a pause just after noticing it.
-            recent = ((gap, f) for t, f, gap in self.recent if 0 <= ms - t <= 10_000)
-            gap, worst = max(recent, default=(None, None))
-            self.marks.append(dict(frame=frame, elapsed_ms=ms, worst_frame=worst, gap_ms=gap))
+            recent = (step for step in self.recent if 0 <= ms - step.ms <= 10_000)
+            worst = max(recent, key=lambda s: (s.row.gap, s.frame), default=None)
+            self.marks.append((frame, ms, worst))
 
     def report(self, session, peer):
+        marks = [dict(frame=f, elapsed_ms=ms, worst_frame=step.frame if step else None,
+                      gap_ms=step.row.gap if step else None, worst_step=step_report(step) if step else None)
+                 for f, ms, step in self.marks]
         return dict(session=session, peer=peer, steps=self.steps, intervals=sum(self.hist["gap_ms"].values()),
                     missing_frames=self.missing, waits=self.waits, assisted=self.assisted,
                     hitches=self.hitches, with_wait=self.with_wait, extra_ms=self.extra,
-                    longest_pending_ms=self.pending, overruns=self.overruns, marks=self.marks,
-                    links=[link.report(i) for i, link in sorted(self.links.items())], worst=self.worst,
+                    longest_pending_ms=self.pending, overruns=self.overruns, marks=marks,
+                    links=[link.report(i) for i, link in sorted(self.links.items())],
+                    worst=[step_report(step) for step in self.worst],
                     **{key: distribution(hist) for key, hist in self.hist.items()})
 
 
@@ -173,6 +201,24 @@ def describe(result):
     def duration(ms):
         return f"{ms} ms" if ms is not None else "n/a"
 
+    def show_step(row):
+        print(f"  Frame {row['frame']}  gap {row['gap_ms']} ms, waited {row['waited']}, "
+              f"ready {duration(row['ready_ms'])}, last peer {row['last_peer']}, "
+              f"previous work {duration(row['previous_work_ms'])}, assisted {row['assisted']}")
+        # A forwarded contributor has no RTT of its own. Show the
+        # server link and any link with repairs in either snapshot.
+        relevant = {row["last_peer"]}
+        for r in row["routes"]:
+            if r["requests"]:
+                relevant.add(r["peer"])
+            if r["peer"] == row["last_peer"] and r["route"] == "forwarded":
+                relevant.add(0)
+        for r in row["routes"]:
+            if r["peer"] in relevant:
+                requests = r["requests"] if r["requests"] is not None else "n/a"
+                print(f"    {r['offset_ms']:+d} ms  peer {r['peer']} {r['route']}, "
+                      f"RTT {duration(r['ping_ms'])}, requests {requests}")
+
     print(f"{result['files']} files, {result['skipped_rows']} skipped rows")
     for s in result["sessions"]:
         print(f"Peer {s['peer']}, session {s['session']}, {s['steps']} steps, "
@@ -188,13 +234,17 @@ def describe(result):
             requests = link["max_requests"]
             print(f"  To peer {link['peer']}  {routes}, ping P95 {duration(link['ping_ms']['p95'])}, "
                   f"peak requested fragments {requests if requests is not None else 'n/a'}")
+        shown = set()
         for mark in s["marks"]:
             print(f"  Mark at frame {mark['frame']}, longest recent gap {duration(mark['gap_ms'])}"
                   + (f" at frame {mark['worst_frame']}" if mark["worst_frame"] is not None else ""))
+            step = mark["worst_step"]
+            if step and (step["frame"], step["elapsed_ms"]) not in shown:
+                show_step(step)
+                shown.add((step["frame"], step["elapsed_ms"]))
         for row in s["worst"]:
-            print(f"  Frame {row['frame']}  gap {row['gap_ms']} ms, waited {row['waited']}, "
-                  f"ready {duration(row['ready_ms'])}, last peer {row['last_peer']}, "
-                  f"previous work {duration(row['previous_work_ms'])}, assisted {row['assisted']}")
+            if (row["frame"], row["elapsed_ms"]) not in shown:
+                show_step(row)
 
 
 def main():

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Read the same compact timing rows written by C4NetworkTimingLog."""
 
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -9,9 +11,11 @@ import unittest
 import timing_report
 
 
-def frame(number, gap=28, waited=False, session=101):
+def frame(number, gap=28, waited=False, session=101, assisted=None):
+    if assisted is None:
+        assisted = waited
     return (f"F1,{session},2,{number*28},{number},28,{gap},3,2,14,1,0,2,{number-1},"
-            f"{int(waited)},{37 if waited else -18},0,35,1,{int(waited)},4,60\n")
+            f"{int(waited)},{37 if waited else -18},0,35,1,{int(assisted)},4,60\n")
 
 
 class TimingLogTests(unittest.TestCase):
@@ -47,6 +51,50 @@ class TimingLogTests(unittest.TestCase):
         self.assertEqual(first["worst"][0]["last_peer"], 1)
         self.assertEqual(second["intervals"], 0)
         self.assertIsNone(second["gap_ms"]["p95"])
+
+    def test_mark_keeps_nearby_link_samples_when_top_gap_changes(self):
+        self.write("NetworkTiming.1.log",
+                   "L1,101,2,500,17,1,u,71,0,1800,1200\n"
+                   "L1,101,2,500,17,0,u,64,1,1600,1300\n"
+                   "P1,101,2,500,17,1,0,12,0\n" +
+                   frame(18) + frame(21, 100, True) + "M1,101,2,600,21\n")
+        self.write("NetworkTiming.log",
+                   "L1,101,2,1500,52,1,f,-1,-1,-1,-1\n"
+                   "L1,101,2,1500,52,0,u,72,5,1700,1300\n"
+                   "L1,102,2,1500,52,0,t,171,0,1600,1300\n"
+                   "P1,101,2,1500,52,1,0,15,0\n"
+                   "L1,101,2,2500,88,0,u,75,7,1600,1300\n" +
+                   frame(90, 150))
+        session = timing_report.read([self.root], top=1)["sessions"][0]
+        mark, = session["marks"]
+        event = mark["worst_step"]
+        self.assertEqual((mark["worst_frame"], event["frame"], event["last_peer"]), (21, 21, 1))
+        self.assertTrue(event["waited"])
+        self.assertEqual([(r["peer"], r["offset_ms"], r["route"], r["ping_ms"], r["requests"])
+                          for r in event["routes"]],
+                         [(1, -88, "udp", 71, 0), (0, -88, "udp", 64, 1),
+                          (1, 912, "forwarded", None, None), (0, 912, "udp", 72, 5)])
+        self.assertEqual(session["worst"][0]["frame"], 90)
+        route, = session["worst"][0]["routes"]
+        self.assertEqual((route["peer"], route["offset_ms"], route["requests"]), (0, -20, 7))
+        with redirect_stdout(io.StringIO()) as output:
+            timing_report.describe(dict(files=2, skipped_rows=0, sessions=[session]))
+        text = output.getvalue()
+        self.assertIn("Frame 21  gap 100 ms", text)
+        self.assertIn("-88 ms  peer 1 udp, RTT 71 ms, requests 0", text)
+        self.assertIn("+912 ms  peer 1 forwarded", text)
+        self.assertIn("+912 ms  peer 0 udp, RTT 72 ms, requests 5", text)
+        self.assertNotIn("171 ms", text)
+
+    def test_do_not_attribute_stale_link_samples_or_a_pre_reset_pause(self):
+        path = self.write("Client.log",
+                          "L1,101,2,100,1,1,u,77,18,1500,1300\n" +
+                          frame(80, 140, True) + frame(81, -1) +
+                          "M1,101,2,2300,81\n"
+                          "L1,101,2,5000,90,1,u,80,0,1900,1100\n")
+        session, = timing_report.read([path])["sessions"]
+        self.assertIsNone(session["marks"][0]["worst_step"])
+        self.assertEqual(session["worst"][0]["routes"], [])
 
     def test_link_change_incomplete_wait_and_damaged_tail(self):
         file = self.write("Client.log", frame(10) + frame(13) +
@@ -91,6 +139,19 @@ class TimingLogTests(unittest.TestCase):
             timing_report.read([self.root])
         with self.assertRaises(ValueError):
             timing_report.read([self.write("bad.log", "ordinary game log\n")])
+
+    def test_forwarded_control_names_the_server_connection_even_without_repairs(self):
+        path = self.write("Client.log",
+                          "L1,101,2,500,17,1,f,-1,-1,-1,-1\n"
+                          "L1,101,2,500,17,0,u,128,0,1800,1200\n" +
+                          frame(20, 107, True, assisted=False) +
+                          "M1,101,2,565,20\n")
+        with redirect_stdout(io.StringIO()) as output:
+            timing_report.describe(timing_report.read([path]))
+        text = output.getvalue()
+        self.assertIn("peer 1 forwarded", text)
+        self.assertIn("peer 0 udp, RTT 128 ms, requests 0", text)
+        self.assertEqual(text.count("Frame 20  gap 107 ms"), 1)
 
     def test_forwarded_route_has_no_direct_measurements(self):
         path = self.write("forwarded.log", frame(1) + "L1,101,2,1000,1,7,f,-1,-1,-1,-1\n")
