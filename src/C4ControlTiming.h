@@ -19,7 +19,13 @@ struct C4ControlPaths
 	int slowestPing{-1}, hostPing{-1};
 	bool tunneled{false};
 
-	void Add(int ping) { slowestPing = std::max(slowestPing, ping); }
+	void Add(int ping, bool viaHost = false)
+	{
+		// During a replay, pongs on the unused direct connection can
+		// still be queued behind several seconds of missing input.
+		if (viaHost) tunneled = true;
+		else slowestPing = std::max(slowestPing, ping);
+	}
 	int Transit(bool centralClient) const
 	{
 		if (centralClient) return hostPing;

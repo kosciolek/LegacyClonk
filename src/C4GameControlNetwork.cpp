@@ -550,11 +550,11 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 		const auto remote = pNetwork->Clients.GetClientByID(id);
 		if (remote && remote->getMsgConn())
 		{
-			paths.Add(remote->getMsgConn()->getPingTime());
-			if (assisted && !ctrl && id != C4ClientIDHost)
+			const bool viaHost = assisted && !ctrl && id != C4ClientIDHost;
+			paths.Add(remote->getMsgConn()->getPingTime(), viaHost);
+			if (viaHost)
 			{
 				usedRelay = true;
-				paths.tunneled = true;
 				// A direct packet can trail the host's copy by a step.
 				// Only renew if the peer is still several ticks behind.
 				if (hostRelay.ShouldRenew(now) && !getCtrl(id, complete.getCtrlTick() - 6))

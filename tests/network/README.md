@@ -288,6 +288,14 @@ These are averages from Track with `--profile peer-outage --frames 640 --warmup 
 
 All ten updated matches had hitches on the initial failure but none after assistance ended. With the quicker estimator alone, the four-player tests still saw a short pause after the handover. These results apply to the tested links. If a route remains slow or erratic the lead can stay higher. In eleven more tests with different routes, upload limits or control rates, two still had short pauses on the way back. One rate 2 host had a 49 ms step and one of four guests at 192 kbit/s had a 46 ms step.
 
+### Measuring the route in use
+
+When a direct connection stalls just after sending a ping, the reply can be among the first packets repaired. Its round trip includes the whole outage. While a player still relies on replay for that particular peer, the estimate now uses the host route for that input. Other direct peers still count. As soon as the peer supplies the control directly, its ping counts again.
+
+To isolate the timing, a local relay experiment started the four-second interruption just after the first guest ping following the usual fault trigger. In eleven matches per build, the peak estimate during assistance averaged 2,077 → 98 ms. The two windowed runs with a standalone server and 70 ms RTT used seeds 19 and 23. In the first 180 steps after assistance, average P95 key to first draw fell from 125 to 110 ms. The same seeds with four players including the host averaged 126 → 98 ms from queue to execution. In three tests at 96 or 192 kbit/s the average P95 queue to execution fell from 174 to 138 ms.
+
+These are targeted tests. Across 21 ordinary `peer-outage` matches per build, average input delay during assistance barely changed. On an unusual route with 50 ms RTT to the host but 165 ms between guests, switching back to the slower direct connection still caused a 45 ms step.
+
 ### Leaving a match
 
 A guest sends a final message on its ordered connection and closes UDP. When both packets left less than a millisecond apart, one short interruption could lose them together. The server would wait for its 30-second ping timeout, even if the guest had closed TCP cleanly. The departing guest now notifies both connections before closing either, allowing 32 ms between the message and the UDP close. This adds no packets. A host removing a player never sleeps for this.

@@ -33,6 +33,17 @@ int main()
 	paths.tunneled = true;
 	assert(paths.Transit(false) == 63);
 
+	// Late direct pongs can be seconds old during replay. Only measure
+	// the route supplying each player's input, keeping other direct
+	// players in the budget.
+	C4ControlPaths active;
+	active.hostPing = 82;
+	active.Add(4120, true);
+	assert(active.Transit(false) == 82);
+	active.Add(203);
+	assert(active.Transit(false) == 102);
+	assert(active.Transit(true) == 82);
+
 	// A stalled direct peer can be bypassed via the host. Ordinary
 	// repairs get the first chance. One outage must not cause a request
 	// per frame or permanently turn on the extra stream of controls.
