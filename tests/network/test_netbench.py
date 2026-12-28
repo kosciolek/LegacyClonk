@@ -572,6 +572,27 @@ NET,tick,66000,67000,3,3,2,1,1,2,7,9,10,1
             self.assertIn('gap_ms', html)
             self.assertEqual(len((out / "timeline.csv").read_text().splitlines()), 3)
 
+    def test_report_keeps_every_frame_without_repeating_column_names(self):
+        samples = [netbench.Sample(70 + i, 28, .4, 2, 0) for i in range(500)]
+        samples[222].gap_ms = 128.31
+        samples[222].waits = 2
+        samples[222].ready_ms = -1
+        samples[334].input_ms = 61.2
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            netbench.write_report(out, {"scenario": "</script>"}, {"Host": samples})
+            html = (out / "report.html").read_text(encoding="utf-8")
+            # At roughly 36 frames per second a one-hour match records
+            # over 120,000 samples per peer. Keep payloads compact.
+            self.assertLess(html.count('"gap_ms"'), 10)
+            data = html.split('<script id="data" type="application/json">')[1].split('</script>')[0]
+            summary, traces = json.loads(data)
+            self.assertEqual(summary["scenario"], "</script>")
+            self.assertLess(len(data), 6 * len(samples) * len(vars(samples[0])))
+            for key in vars(samples[0]):
+                self.assertEqual(traces["Host"][key], [getattr(row, key) for row in samples])
+            self.assertEqual(len((out / "timeline.csv").read_text().splitlines()), 501)
+
     def test_keyboard_latency_starts_when_sdl_event_is_queued(self):
         trace = """NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
 NET,key,12000,1,0,2

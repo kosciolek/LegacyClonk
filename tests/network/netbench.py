@@ -457,13 +457,18 @@ def summarize(trace, first, last, timeline=None):
 
 
 def write_report(out, result, timelines):
+    # Store each field name once per peer. Long matches still retain
+    # every value for the slider and the frame-aligned CSV.
+    fields = [f.name for f in dataclasses.fields(Sample)]
+    traces = {}
     with (out / "timeline.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["peer", *[f.name for f in dataclasses.fields(Sample)]])
+        writer.writerow(["peer", *fields])
         for role, samples in timelines.items():
-            writer.writerows((role, *dataclasses.astuple(s)) for s in samples)
+            traces[role] = {key: [getattr(row, key) for row in samples] for key in fields}
+            writer.writerows((role, *values) for values in zip(*traces[role].values()))
     template = Path(__file__).with_name("report.html").read_text(encoding="utf-8")
-    payload = json.dumps([result, timelines], default=vars, separators=(",", ":")).replace("<", "\\u003c")
+    payload = json.dumps([result, traces], separators=(",", ":")).replace("<", "\\u003c")
     (out / "report.html").write_text(template.replace("__TRACE_DATA__", payload), encoding="utf-8")
 
 

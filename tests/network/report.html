@@ -46,11 +46,13 @@ footer{padding-bottom:24px} #info{overflow-wrap:anywhere}
 </section>
 <footer>Each row covers the step from the selected frame to the next. A hitch with a wait had at least one blocked attempt to advance. Rendering or scheduling can also contribute to the gap. Negative readiness means the controls arrived early. Resume time runs from a late control becoming ready to the game consuming it. Input delay ends at execution. First draw and full draw measure from the same input to the next completed draw and the next draw without interpolation. These times exclude display latency. Traffic includes startup and shutdown.</footer>
 </main>
+<script id="data" type="application/json">__TRACE_DATA__</script>
 <script>
 "use strict";
-const [run, traces] = __TRACE_DATA__;
 const el = id => document.getElementById(id);
-const roles = Object.keys(traces), series = Object.values(traces), size = series[0].length;
+const [run, traces] = JSON.parse(el("data").textContent);
+el("data").remove();
+const roles = Object.keys(traces), series = Object.values(traces), size = series[0].frame.length;
 const comparing = Boolean(run.comparison);
 const peers = comparing ? roles.length / 2 : roles.length;
 const players = run.server ? peers - 1 : peers;
@@ -97,7 +99,7 @@ if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (
 if (run.uplink) table("upload", ["Sent with headers (KiB)", "P95 queue (ms)", "Max queue (ms)", "Queue drops"],
     roles.map(name => { const q = run.uploads[name]; return [
         (q.wire_bytes / 1024).toFixed(1), q.p95_wait_ms, q.max_wait_ms, q.dropped]; }));
-const gaps = series[0].map((_,i) => Math.max(...series.map(s => s[i].gap_ms)));
+const gaps = series[0].gap_ms.map((_,i) => Math.max(...series.map(s => s.gap_ms[i])));
 const worst = gaps.reduce((a,v,i) => v > gaps[a] ? i : a,0);
 const hitches = gaps.flatMap((v,i) => v > hitch ? [i] : []);
 const plots = [
@@ -115,11 +117,13 @@ let current = worst;
 function inspect(index) {
     current = Math.max(0, Math.min(size - 1, index));
     el("seek").value = current;
-    el("frame").textContent = "Frame " + series[0][current].frame;
+    el("frame").textContent = "Frame " + series[0].frame[current];
     table("detail", ["Gap (ms)","Input (ms)","Lead","Retries","Ready (ms)","Resume (ms)","Work (ms)",
         ...(sampling ? ["Sample (ms)"] : []),
         ...(run.render ? ["First draw (ms)","Full draw (ms)","Blended"] : []), ...(motion ? ["Travel (px)"] : [])],
-        series.map(s => {const t = s[current]; return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
+        series.map(s => {
+            const t = Object.fromEntries(Object.entries(s).map(([key,values]) => [key, values[current]]));
+            return [fmt(t.gap_ms),fmt(t.input_ms),t.lead,t.waits,t.ready_ms,t.resume_ms,fmt(t.work_ms),
             ...(sampling ? [fmt(t.sample_ms)] : []),
             ...(run.render ? [fmt(t.input_draw_ms),fmt(t.input_full_draw_ms),t.interpolated_objects] : []),
             ...(motion ? [t.max_motion_px] : [])];}));
@@ -128,10 +132,28 @@ function inspect(index) {
         line.setAttribute("x1",x); line.setAttribute("x2",x);
     });
 }
+// A long match has many samples in one screen pixel. Keep both
+// extremes in time order so even a one-frame hitch remains visible.
+// The inspector and hitch buttons always use the full trace.
+function* plotIndices(values, pixels) {
+    const step = Math.ceil(values.length / Math.max(1, pixels));
+    for (let start=0; start<values.length; start+=step) {
+        let low = -1, high = -1;
+        const end = Math.min(start + step, values.length);
+        for (let i=start; i<end; i++) {
+            if (values[i] == null) continue;
+            if (low < 0 || values[i] < values[low]) low = i;
+            if (high < 0 || values[i] >= values[high]) high = i;
+        }
+        if (low < 0) continue;
+        yield Math.min(low, high);
+        if (low !== high) yield Math.max(low, high);
+    }
+}
 function render() {
     el("plots").replaceChildren();
     for (const [key,label,note,limit] of plots) {
-        const values = series.map(s => s.map(row => row[key]));
+        const values = series.map(s => s[key]);
         if (!values.some(s => s.some(v => v != null))) continue;
         const div = document.createElement("div");
         div.className = "plot";
@@ -149,7 +171,7 @@ function render() {
         if (limit != null) html += '<path stroke="#b36150" stroke-dasharray="4 4" d="M45 '+y(limit)+'H'+(width-8)+'"/>';
         values.forEach((s,j) => {
             let path = "";
-            for (let i=0;i<size;i++) if (s[i] != null) {
+            for (const i of plotIndices(s, width - 53)) {
                 if (key === "input_ms" || key === "sample_ms") html += '<circle cx="'+x(i)+'" cy="'+y(s[i])+'" r="2.8" fill="'+colors[j]+'" opacity=".8"/>';
                 else path += (path ? (key === "lead" ? "H"+x(i)+"V" : "L"+x(i)+" ") : "M"+x(i)+" ") + y(s[i]);
             }
@@ -158,7 +180,7 @@ function render() {
         const divisions = width > 540 ? 6 : 3;
         for (let i=0;i<=divisions;i++) {
             const n = Math.round(i*(size-1)/divisions);
-            html += '<text y="99" text-anchor="'+(i===0?"start":i===divisions?"end":"middle")+'" x="'+x(n)+'">'+series[0][n].frame+'</text>';
+            html += '<text y="99" text-anchor="'+(i===0?"start":i===divisions?"end":"middle")+'" x="'+x(n)+'">'+series[0].frame[n]+'</text>';
         }
         svg.innerHTML = '<line class="cursor" y1="5" y2="86" stroke="#142c2b" stroke-dasharray="3 2" stroke-width="1.5"/>' + html;
         svg.onpointermove = event => inspect(Math.round((event.clientX - svg.getBoundingClientRect().left - 45) * (size-1) / (width-53)));
