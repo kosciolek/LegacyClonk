@@ -244,6 +244,30 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(source.stats()["p95_wait_ms"], 10)
         self.assertEqual(source.stats()["wire_bytes"], 400)
 
+    def test_outage_queue_budget_separates_startup_from_the_repair(self):
+        source = netbench.UploadQueue(80, 4)
+        for now in (1, 2, 5, 6.5):
+            source.enqueue(52, now, True)
+            self.assertIsNone(source.enqueue(52, now, True))
+        link = netbench.Link("peer-outage", 1, trigger=2)
+        self.assertIsNone(link.outage_start)
+        def packet(nr):
+            return struct.pack("=BIIIB", 4, nr, nr, 1, 0x40)
+        link.delay_ms(packet(1), True, 1)
+        link.delay_ms(packet(1), False, 1.1)
+        link.delay_ms(packet(2), True, 2)
+        self.assertEqual(link.outage_start, 2)
+        self.assertNotIn("recovery_drops", source.stats())
+        stats = source.stats(link.outage_start)
+        self.assertEqual(stats["dropped"], 4)
+        self.assertEqual(stats["recovery_drops"], 3)
+        self.assertEqual(netbench.failures({"Host": stats}, {"dropped": 4, "recovery_drops": 0}),
+                         ["Host recovery_drops 3 exceeds 0"])
+        match = dict(peers={"Host": {}, "Client": {}}, uploads={"Host": stats, "Client": stats})
+        self.assertEqual(compare.match_metrics(match)["recovery_drops"], 6)
+        match["uploads"]["Client"] = source.stats()
+        self.assertNotIn("recovery_drops", compare.match_metrics(match))
+
     def test_uploads_share_one_queue_per_sender_across_all_routes(self):
         host, a, b = [netbench.UploadQueue(80, 4) for _ in range(3)]
         first = netbench.Link("lan", 1, uploads=(host, a))

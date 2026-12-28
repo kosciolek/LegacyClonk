@@ -833,6 +833,8 @@ Each process gets one outgoing queue shared by all its UDP connections. It start
 
 Inspect the upload table in `report.html` or the per-sender `uploads` in `summary.json`. Wait time excludes the current packet's own transmission time. Queue drops are included in the overall drop count. This approximates a busy connection with fixed available capacity. It does not model Wi-Fi contention, changing cross traffic, link-layer retries or TCP bandwidth.
 
+A large match can fill the queue at startup, before any direct connection fails. Use `--max-recovery-drops 0` with `--profile peer-outage` and `--uplink` to check the queue from the first interrupted control through shutdown. The same cutoff applies to every sender. `recovery_drops` in the summary and **Drops since outage** in the HTML report leave the initial burst out. `--max-queue-drops` still limits the whole run. Both limits count only drops in the simulated upload queue. The intentional loss beyond the sender is separate.
+
 ### Compare changes
 
 Save two runs to different directories. This example compares control rates with the same build. To compare builds, use identical arguments and rebuild between runs. The comparison reads the saved logs, checks synchronization again, and overlays the per-player traces at matching frame numbers. It rejects different scenarios, player counts, network conditions, seeds or sample windows. A rate or smoothing difference is shown in the report.

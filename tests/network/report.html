@@ -117,9 +117,12 @@ if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (
     Object.values(run.peers).map(s => [s.present_fps,s.present_p99_ms,s.input_draw_p95_ms,s.input_full_draw_p95_ms,
         ...(walking ? [s.input_move_p95_ms, s.input_presses ? s.input_moves + " / " + s.input_presses : null] : []),
         ...(motion ? [s.motion_fps,s.motion_p95_px,s.motion_gap_p99_ms,s.motion_gap_max_ms] : [])]));
-if (run.uplink) table("upload", ["Sent with headers (KiB)", "P95 queue (ms)", "Max queue (ms)", "Queue drops"],
+const recovery = Object.values(run.uploads || {}).some(q => q.recovery_drops != null);
+if (run.uplink) table("upload", ["Sent with headers (KiB)", "P95 queue (ms)", "Max queue (ms)", "Queue drops",
+    ...(recovery ? ["Drops since outage"] : [])],
     roles.map(name => { const q = run.uploads[name]; return [
-        (q.wire_bytes / 1024).toFixed(1), q.p95_wait_ms, q.max_wait_ms, q.dropped]; }));
+        (q.wire_bytes / 1024).toFixed(1), q.p95_wait_ms, q.max_wait_ms, q.dropped,
+        ...(recovery ? [q.recovery_drops] : [])]; }));
 let visible = all;
 const plots = [
     ["gap_ms","Simulation gap","Hitches exceed " + hitch + " ms",hitch],

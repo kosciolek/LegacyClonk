@@ -154,7 +154,8 @@ class UploadQueue:
         self.limit_ms = limit_ms
         self.free_at = None
         self.waits = []
-        self.dropped = self.wire_bytes = 0
+        self.drop_times = []
+        self.wire_bytes = 0
 
     def enqueue(self, size, now, control):
         if self.free_at is None:
@@ -163,7 +164,7 @@ class UploadQueue:
             self.free_at = now
         wait_ms = max(0, (self.free_at - now) * 1000)
         if wait_ms > self.limit_ms:
-            self.dropped += 1
+            self.drop_times.append(now)
             return None
         size += 40 + 8  # IPv6 and UDP headers
         self.waits.append(wait_ms)
@@ -172,9 +173,12 @@ class UploadQueue:
         self.free_at = now + delay_ms / 1000
         return delay_ms
 
-    def stats(self):
-        return dict(wire_bytes=self.wire_bytes, dropped=self.dropped,
-                    p95_wait_ms=percentile(self.waits, .95), max_wait_ms=percentile(self.waits, 1))
+    def stats(self, outage_start=None):
+        result = dict(wire_bytes=self.wire_bytes, dropped=len(self.drop_times),
+                      p95_wait_ms=percentile(self.waits, .95), max_wait_ms=percentile(self.waits, 1))
+        if outage_start is not None:
+            result["recovery_drops"] = sum(t >= outage_start for t in self.drop_times)
+        return result
 
 
 class Link:
@@ -200,6 +204,7 @@ class Link:
         self.burst_from_host = profile != "leave"
         self.burst_ms = burst_ms
         self.burst_end = 0
+        self.outage_start = None
         self.types = collections.Counter()
         self.direct_after = direct_after
         self.started = self.first_direct_s = None
@@ -243,6 +248,7 @@ class Link:
                         if len(self.direct_senders) != 2:
                             raise ValueError("need direct controls in both directions before the outage")
                         self.direct_senders.clear()
+                        self.outage_start = now
                         self.burst_end = now + 4
                     if self.profile == "burst" and self.controls >= self.trigger and (self.controls - self.trigger) % 32 == 0:
                         self.burst_end = now + self.burst_ms / 1000
@@ -911,9 +917,12 @@ def run(args, out):
         raise ValueError("expected local movement inputs from every player")
     if args.render and not all(stats[r]["present_fps"] for r in playing):
         raise ValueError("no rendered frame timings")
+    # Use the same cutoff for every sender, even the host which did
+    # not lose its direct connection to either guest.
+    outage = links[1, 2].outage_start if args.profile == "peer-outage" else None
     result = dict(profile=args.profile, link=args.link, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
                   route_links=args.route_links, uplink=args.uplink,
-                  uploads={role: q.stats() for role, q in zip(roles, uploads)},
+                  uploads={role: q.stats(outage) for role, q in zip(roles, uploads)},
                   frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
                   sweep_keys=args.sweep_keys, server=args.server, timing_log=args.timing_log,
                   scenario=args.scenario, packets=received, udp_payload_bytes=sum(link.bytes for link in links.values()),
@@ -993,6 +1002,8 @@ def main():
     parser.add_argument("--max-step-lag-ms", type=float, help="maximum delay behind the first peer to advance each step")
     parser.add_argument("--max-hitches", type=int)
     parser.add_argument("--max-queue-drops", type=int, help="maximum packets dropped by each sender's upload queue")
+    parser.add_argument("--max-recovery-drops", type=int,
+                        help="maximum upload queue drops per sender from the start of peer-outage to shutdown")
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
@@ -1010,6 +1021,9 @@ def main():
         parser.error("--uplink needs a positive rate in kbit/s and a positive queue limit in ms")
     if args.max_queue_drops is not None and (not args.uplink or args.max_queue_drops < 0):
         parser.error("--max-queue-drops needs --uplink and a nonnegative limit")
+    if args.max_recovery_drops is not None and (
+            not args.uplink or args.profile != "peer-outage" or args.max_recovery_drops < 0):
+        parser.error("--max-recovery-drops needs --profile peer-outage, --uplink and a nonnegative limit")
     for key in ("launcher", "host_launcher"):
         launcher = getattr(args, key)
         if launcher:
@@ -1062,7 +1076,8 @@ def main():
                       motion_gap_max_ms=args.max_motion_gap_ms,
                       input_move_p95_ms=args.max_input_move_ms,
                       hitches=args.max_hitches), server=args.server)
-    for failure in failures(result["uploads"], {"dropped": args.max_queue_drops}):
+    queue_limits = dict(dropped=args.max_queue_drops, recovery_drops=args.max_recovery_drops)
+    for failure in failures(result["uploads"], queue_limits):
         errors.append("upload queue " + failure)
     for role, stats in result["peers"].items():
         if args.server and role == "Host":

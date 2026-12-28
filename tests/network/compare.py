@@ -70,6 +70,8 @@ def match_metrics(run):
             result[key] = run[key]
     if run.get("uploads"):
         result["queue_drops"] = sum(q["dropped"] for q in run["uploads"].values())
+        if all("recovery_drops" in q for q in run["uploads"].values()):
+            result["recovery_drops"] = sum(q["recovery_drops"] for q in run["uploads"].values())
     return result
 
 
