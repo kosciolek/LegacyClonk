@@ -455,8 +455,11 @@ def summarize(trace, first, last, timeline=None):
         return (times[i] - sent) / 1000 if i < len(times) else None
 
     pending = collections.deque(trace.inputs)
+    local_player = pending[0][2] if pending else None
     for start, frame, player, command in trace.executed:
-        if pending and pending[0][2:] == (player, command):
+        if player == local_player:
+            if not pending or pending[0][2:] != (player, command):
+                raise ValueError(f"unexpected local command {command} for player {player} at frame {frame}")
             sent, queued, *_ = pending.popleft()
             if sent > start:
                 raise ValueError("execution predates local input")

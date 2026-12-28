@@ -572,6 +572,24 @@ NET,tick,56000,56500,3,3,2,1,1,2,7,9,10,1
         data = netbench.read_trace("NET,repair,1\nNET,repair,2\n")
         self.assertEqual(data.requested_fragments, 3)
 
+    def test_extra_local_execution_fails_even_if_every_peer_agrees(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,key,12000,1,0,2
+NET,exec,27000,1,1,2
+NET,exec,27000,1,0,2
+NET,tick,28000,29000,2,2,2,1,1,2,7,9,10,1
+""")
+        # A matching command from another player is fine. A duplicate
+        # of our own command can arrive after the queue has drained.
+        self.assertEqual(netbench.summarize(data, 1, 2)["inputs"], 1)
+        data.executed.append((29000, 2, 0, 2))
+        with self.assertRaisesRegex(ValueError, "unexpected local command"):
+            netbench.summarize(data, 1, 2)
+        data.executed.pop()
+        data.executed.insert(0, (20000, 1, 0, 3))
+        with self.assertRaisesRegex(ValueError, "unexpected local command"):
+            netbench.summarize(data, 1, 2)
+
     def test_missing_scheduled_key_invalidates_the_latency_sample(self):
         data = netbench.read_trace("NET,key,12000,66,0,2\nNET,key,50000,88,0,3\n")
         with self.assertRaisesRegex(ValueError, "input"):
