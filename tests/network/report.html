@@ -77,6 +77,7 @@ el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", si
     run.profile === "burst" ? (run.burst_ms ?? 6) + " ms outage every 32 controls" : "",
     run.direct_after ? "Direct connections blocked for " + run.direct_after + " s" : "",
     run.profile === "peer-outage" ? "Client and Client2 lose their direct route for 4 s" : "",
+    run.profile === "two-outages" ? "Guests 1–2 and 3–4 lose their direct routes for 4 s, three turns apart" : "",
     run.profile === "leave-input" ? "Client misses a departing guest’s input after the sample" : "",
     run.tcp_fallback ? "Local TCP with UDP blocked for " + run.tcp_fallback + " s" : "",
     frameMs + " ms per frame", comparing ? "" : "Control rate " + run.rate, run.render ? "Windowed" : "Headless",

@@ -714,6 +714,8 @@ python3 -B tests/network/suite.py --case server-outage --case group-outage \
 
 The second command runs four optional recovery tests. The two outages interrupt an established guest link for four seconds with a separate server or four players including the host. Allow up to 750 ms for the longest gap, 50 ms at P99 and eight hitches per peer. The exits lose a final input between two guests or the first goodbye from one of three guests. The suite reports the longest step during departure separately and fails above one second.
 
+Use `python3 -B tests/network/suite.py --case two-outages` to break two separate connections. Guests 1 and 2 lose contact at tick 196 (control 197 in the report). Guests 3 and 4 lose contact three turns later. Each break lasts four seconds. The host can still talk to all four. The test checks both pairs before and after each break, and applies the same 750 ms gap limit on all five processes.
+
 Run `python3 -B tests/network/suite.py --case server-upload --case group-upload` to repeat the link interruption with limited upload capacity. Both use a separate host. The suite limits each sender to 128 kbit/s with two guests or 512 kbit/s with four guests and allows 100 ms of queuing. In addition to the pacing checks it requires zero upload drops. Traffic lost on the deliberately broken link is expected.
 
 The optional [distant-upload case](#replaying-completed-turns-without-sending-future-controls-twice) combines the faster player route with the upload limit. Run `python3 -B tests/network/suite.py --case distant-upload`. After 180 warmup steps it checks 720 steps with a four-second interruption. The two guests have 25 ms RTT to one another and 150 ms RTT to their server. The 128 kbit/s queue must absorb both requests for help without dropping any packets.
@@ -764,6 +766,7 @@ python3 -B tests/network/suite.py --sweep-keys --launcher ./run.sh \
 | `leave` | Block the last guest's outgoing UDP to the host for 15 ms at departure and check that play resumes |
 | `leave-input` | Drop one departing guest's input to another guest while the host receives it. Requires direct decentralized play |
 | `peer-outage` | Drop all direct UDP between the first two guests for four seconds during play. Requires two guests and decentralized controls |
+| `two-outages` | Interrupt guests 1–2 and 3–4 three turns apart. Requires four directly connected guests |
 | `stale` | Drop one host control and delay its first repair request until a later acknowledgment overtakes it |
 | `burst` | Block traffic from the host to the first guest for 6 ms every 32 host controls. Use `--burst-ms MS` to change the duration. |
 | `step` | Switch from WAN to distant for 100 controls, then back |
@@ -862,7 +865,7 @@ Each process gets one outgoing queue shared by all its UDP connections. It start
 
 Inspect the upload table in `report.html` or the per-sender `uploads` in `summary.json`. Wait time excludes the current packet's own transmission time. Queue drops are included in the overall drop count. This approximates a busy connection with fixed available capacity. It does not model Wi-Fi contention, changing cross traffic, link-layer retries or TCP bandwidth.
 
-A large match can fill the queue at startup, before any direct connection fails. Use `--max-recovery-drops 0` with `--profile peer-outage` and `--uplink` to check the queue from the first interrupted control through shutdown. The same cutoff applies to every sender. `recovery_drops` in the summary and **Drops since outage** in the HTML report leave the initial burst out. `--max-queue-drops` still limits the whole run. Both limits count only drops in the simulated upload queue. The intentional loss beyond the sender is separate.
+A large match can fill the queue at startup, before any direct connection fails. Use `--max-recovery-drops 0` with either `--profile peer-outage` or `--profile two-outages` and `--uplink` to check the queue from the first interrupted control through shutdown. The same cutoff applies to every sender. `recovery_drops` in the summary and **Drops since outage** in the HTML report leave the initial burst out. `--max-queue-drops` still limits the whole run. Both limits count only drops in the simulated upload queue. The intentional loss beyond the sender is separate.
 
 ### Compare changes
 

@@ -99,6 +99,30 @@ class SuiteTests(unittest.TestCase):
             self.assertIn("--max-recovery-drops 0", " ".join(args))
             self.assertNotIn("--max-queue-drops", args)
 
+    def test_two_outages_require_four_guests_with_direct_routes(self):
+        for args in (["--players", "4"], ["--server", "--players", "3"], ["--players", "5", "--via-host"]):
+            with self.subTest(args=args), patch("sys.stderr"), \
+                    patch("sys.argv", ["netbench", "--profile", "two-outages", *args]), patch("netbench.play") as play:
+                with self.assertRaises(SystemExit):
+                    netbench.main()
+                play.assert_not_called()
+
+    def test_two_outages_cut_separate_pairs_a_few_turns_apart(self):
+        self.assertNotIn("two-outages", suite.select_cases(None))
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["netbench", *suite.arguments("two-outages", 23, False), "--out", str(Path(tmp) / "game")]
+            self.assertEqual(argv[argv.index("--max-gap-ms") + 1], "750")
+            with patch("sys.argv", argv), patch("builtins.print"), \
+                    patch("netbench.play", side_effect=RuntimeError("captured")) as play:
+                with self.assertRaisesRegex(RuntimeError, "captured"):
+                    netbench.main()
+            args, _, roles, links = play.call_args.args
+            self.assertEqual(roles, netbench.ROLES[:5])
+            self.assertTrue(args.server)
+            faults = {key: link.trigger for key, link in links.items() if link.profile == "peer-outage"}
+            first = netbench.fault_control(args.warmup, 1)
+            self.assertEqual(faults, {(1, 2): first, (3, 4): first + 3})
+
     def test_console_launcher_only_overrides_nonplaying_hosts(self):
         executable = Path("server build") / "run.sh"
         for case in suite.CASES:

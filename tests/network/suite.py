@@ -27,6 +27,7 @@ CASES = {
     "distant-server": ("--server --link 150 15 0 --route Client Client2 25 3 0 --max-input-remote-ms 110", 90, 100),
     "server-outage": ("--server --profile peer-outage", 150, 180),
     "group-outage": ("--players 4 --profile peer-outage", 150, 180),
+    "two-outages": ("--server --players 4 --profile two-outages", 180, 210),
     "server-upload": ("--server --profile peer-outage --uplink 128 100 --max-queue-drops 0", 180, 210),
     "group-upload": ("--server --players 4 --profile peer-outage --uplink 512 100 --max-queue-drops 0", 180, 210),
     "eight-upload": ("--server --players 8 --profile peer-outage --uplink 512 100 --max-recovery-drops 0", 210, 250),
@@ -47,7 +48,7 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
     p99, gap, hitches = 38, 200, 2
     if name == "loss":
         p99, gap, hitches = 45, 500, 10
-    elif "--profile peer-outage" in options:
+    elif "--profile peer-outage" in options or name == "two-outages":
         p99, gap, hitches = 50, 750, 8
     # A rejected direct callback can recover a few seconds into play.
     # Include the early turns that had to go through the distant host.
@@ -57,7 +58,7 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
     elif name == "distant-server":
         # Give both players time to verify the server's early turns.
         warmup = 180
-    elif name in ("distant-upload", "eight-upload"):
+    elif name in ("distant-upload", "eight-upload", "two-outages"):
         # Let the initial burst drain before testing the outage.
         frames, warmup = 720, 180
     args = ["--scenario", "track", "--frames", str(frames), "--warmup", str(warmup), "--seed", str(seed),

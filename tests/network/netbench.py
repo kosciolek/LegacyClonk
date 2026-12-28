@@ -30,7 +30,10 @@ LOOPBACK = "::1"
 PLAYER_COLORS = (0x0000ff, 0xff0000, 0x00aa00, 0xff8800, 0x9900ee, 0x00cccc, 0xeeee00, 0xdd4488)
 ROLES = ("Host", "Client", *(f"Client{i}" for i in range(2, len(PLAYER_COLORS) + 1)))
 HOST_FAULTS = ("recovery", "stale", "burst", "step")
-TIMED_FAULTS = (*HOST_FAULTS, "peer-outage")
+# The second pair should lose contact just as the first pair run
+# out of queued turns. Count controls separately on each connection.
+OUTAGES = {"peer-outage": {(1, 2): 0}, "two-outages": {(1, 2): 0, (3, 4): 3}}
+TIMED_FAULTS = (*HOST_FAULTS, *OUTAGES)
 DEPARTURE_PROFILES = ("leave", "leave-input")
 GUEST_DRAIN_FRAMES = 32
 # A busy guest can have up to C4ControlTiming::MaxPreSend (15) steps
@@ -89,8 +92,8 @@ def route_settings(rows, roles):
 def route_profile(profile, a, b, last_guest=1):
     if profile == "leave-input":
         return "leave-input" if (a, b) == (1, last_guest) else "wan"
-    if profile == "peer-outage":
-        return "peer-outage" if (a, b) == (1, 2) else "wan"
+    if profile in OUTAGES:
+        return "peer-outage" if (a, b) in OUTAGES[profile] else "wan"
     if profile == "leave":
         return "leave" if (a, b) == (0, last_guest) else "wan"
     if profile == "mixed":
@@ -863,7 +866,9 @@ def run(args, out):
     if args.profile == "leave-input":
         trigger = departure_tick(args.frames + args.warmup, args.rate or 1)
     uploads = [UploadQueue(*args.uplink) for _ in roles] if args.uplink else []
-    links = {(a, b): Link(route_profile(args.profile, a, b, len(roles) - 1), args.seed + i, trigger,
+    offsets = OUTAGES.get(args.profile, {})
+    links = {(a, b): Link(route_profile(args.profile, a, b, len(roles) - 1), args.seed + i,
+                          trigger + offsets.get((a, b), 0),
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0),
                           uploads=(uploads[a], uploads[b]) if uploads else None, burst_ms=args.burst_ms,
                           route=args.route_links.get(f"{roles[a]}-{roles[b]}"))
@@ -919,7 +924,7 @@ def run(args, out):
         raise ValueError("no rendered frame timings")
     # Use the same cutoff for every sender, even the host which did
     # not lose its direct connection to either guest.
-    outage = links[1, 2].outage_start if args.profile == "peer-outage" else None
+    outage = min((links[key].outage_start for key in offsets), default=None)
     result = dict(profile=args.profile, link=args.link, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
                   route_links=args.route_links, uplink=args.uplink,
                   uploads={role: q.stats(outage) for role, q in zip(roles, uploads)},
@@ -956,7 +961,7 @@ def failures(peers, limits, server=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     profile = parser.add_mutually_exclusive_group()
-    profile.add_argument("--profile", choices=[*PROFILES, "mixed"], help="network preset (default wan)")
+    profile.add_argument("--profile", choices=[*PROFILES, "mixed", "two-outages"], help="network preset (default wan)")
     profile.add_argument("--burst-ms", type=int, metavar="MS",
                          help="use the burst profile with a custom outage duration (default 6 ms)")
     profile.add_argument("--link", type=float, nargs=3, metavar=("RTT_MS", "JITTER_MS", "LOSS_PCT"),
@@ -1003,7 +1008,7 @@ def main():
     parser.add_argument("--max-hitches", type=int)
     parser.add_argument("--max-queue-drops", type=int, help="maximum packets dropped by each sender's upload queue")
     parser.add_argument("--max-recovery-drops", type=int,
-                        help="maximum upload queue drops per sender from the start of peer-outage to shutdown")
+                        help="maximum upload queue drops per sender from the first peer outage to shutdown")
     parser.add_argument("--min-present-fps", type=float)
     parser.add_argument("--min-motion-fps", type=float, help="minimum draws per second with visible object movement")
     args = parser.parse_args()
@@ -1022,8 +1027,8 @@ def main():
     if args.max_queue_drops is not None and (not args.uplink or args.max_queue_drops < 0):
         parser.error("--max-queue-drops needs --uplink and a nonnegative limit")
     if args.max_recovery_drops is not None and (
-            not args.uplink or args.profile != "peer-outage" or args.max_recovery_drops < 0):
-        parser.error("--max-recovery-drops needs --profile peer-outage, --uplink and a nonnegative limit")
+            not args.uplink or args.profile not in OUTAGES or args.max_recovery_drops < 0):
+        parser.error("--max-recovery-drops needs a peer outage, --uplink and a nonnegative limit")
     for key in ("launcher", "host_launcher"):
         launcher = getattr(args, key)
         if launcher:
@@ -1040,9 +1045,11 @@ def main():
         args.profile = "wan"
     if args.sweep_keys:
         args.keyboard = True
-    if args.profile in ("peer-outage", "leave-input") and (
-            args.players + args.server < 3 or args.via_host or args.direct_after or args.tcp_fallback or args.mode != 0):
-        parser.error(f"{args.profile} needs two directly connected guests in decentralized mode")
+    if args.profile in OUTAGES or args.profile == "leave-input":
+        guests = 4 if args.profile == "two-outages" else 2
+        if (args.players + args.server <= guests or args.via_host or args.direct_after or args.tcp_fallback
+                or args.mode != 0):
+            parser.error(f"{args.profile} needs {guests} directly connected guests in decentralized mode")
     if (args.via_host or args.direct_after) and not args.server and args.players < 3:
         parser.error("host forwarding requires at least two clients (use --server or at least three players)")
     if args.server and args.smooth_host:
