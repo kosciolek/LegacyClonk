@@ -168,6 +168,27 @@ The same tests also ran with a macOS `USE_CONSOLE` executable serving two window
 
 With the direct connection blocked for the first 25 seconds, the first direct control passed at 25.22 seconds. The worse client's P95 key-to-first-draw time fell from 126.94 ms over the first 300 measured steps to 84.15 ms over the final 500. In 1,800 measured steps the worst client had two gaps of 43–44 ms, one with the controls already available.
 
+### Sending the non-playing server's turns early
+
+When all guests send each other controls directly, a separate server can give its own packets more time to recover. Each guest's regular forwarding request tells the server whether another recipient needs a copy. The server checks every active guest before increasing its lead. Emergency replay on an established direct route can still share this connection. Forwarding shares an ordered connection with those packets, so an early server control could still block a later player input.
+
+The server allows one way to deliver the packet, a round trip to request and deliver a repair, and two steps to notice a gap and handle reordering. It adds at most one step per 125 ms during the first half second and stops at four extra steps or 15 total. This uses the existing protocol. The steady packet rate stays the same. A server command in the normal control queue can take up to 112 ms longer at the usual step length. Player input keeps its own timing. If a route or role changes, the usual lead reduction rules shed spare steps.
+
+This applies to a host without a local player, at least two players, decentralized rate 1 at the default speed and an estimated transit time above half a step. In the 70 ms tests, the host typically sent six steps ahead with direct controls and two while forwarding. Check the lead in the server's timeline. On direct connections the players usually stayed two steps ahead.
+
+Here each column gives the worse playing guest per run, averaged over seeds 7, 23, 83 and 145. Use `--server --scenario track --warmup 60 --frames 720` and the profile below. These were real macOS clients with the standalone server, 70 ms RTT and ±7 ms jitter. The two windowed rows used `--sweep-keys`. Their input delay measures time to the first pixel of a walk. The headless rows measure time from queuing to execution.
+
+| Direct match | Profile | Hitches | Extra time in hitches | Longest step | P95 input |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Two guests, windowed | `wan` | 0.25 → 0 | 6 → 0 ms | 38 → 36 ms | 108 → 109 ms |
+| Two guests | `recovery` | 1 → 0.75 | 134 → 12 ms | 162 → 42 ms | 58 → 58 ms |
+| Two guests | `control-loss` | 3 → 1.25 | 238 → 111 ms | 135 → 123 ms | 72 → 71 ms |
+| Two guests, windowed | `loss` | 3.5 → 1 | 263 → 93 ms | 129 → 98 ms | 142 → 118 ms |
+| Four guests | `wan` | 0 → 0 | 0 → 0 ms | 36 → 35 ms | 58 → 58 ms |
+| Four guests | `control-loss` | 7.25 → 6.25 | 316 → 265 ms | 136 → 135 ms | 109 → 103 ms |
+
+The strongest result is for a lost server turn and a lost request to resend it. Ordinary player packets can still arrive late. Random loss can affect different packets across builds. On a constrained 64 kbit/s upload with 2% control loss and seed 23, backup traffic filled the queue in both runs. The worst machine's extra time in hitches rose from 10.0 to 12.9 seconds. Test upload pressure separately.
+
 ### Recovering a direct route in group games
 
 The Track test blocked direct client connections for 25 seconds on the 70 ms RTT profile, with seed 23, 60 warmup frames and 1,800 measured steps. The old three-player build continued to forward through the host for the rest of the run. The updated clients resumed direct traffic in both directions. The table compares the slowest client's P95 key-to-first-draw time during the first 300 and last 500 measured steps. The host already had direct connections.

@@ -538,6 +538,7 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	bool usedRelay = false, renew = false;
 	const bool centralClient = eMode != CNM_Decentral && !fHost;
 	bool hasRemote = centralClient;
+	bool directHost = fHost;
 	for (auto client = pClients; client; client = client->pNext)
 	{
 		const auto id = client->getClientID();
@@ -550,6 +551,7 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 		const auto remote = pNetwork->Clients.GetClientByID(id);
 		if (remote && remote->getMsgConn())
 		{
+			directHost = directHost && remote->getMsgConn()->hasDirectControls();
 			const bool viaHost = assisted && !ctrl && id != C4ClientIDHost;
 			paths.Add(remote->getMsgConn()->getPingTime(), viaHost);
 			if (viaHost)
@@ -591,8 +593,13 @@ void C4GameControlNetwork::CalcPerformance(const C4GameControlPacket &complete)
 	if (iWaitStart != -1 && iTargetFPS == DefaultTargetFPS && pParent->ControlRate == 1 &&
 	    timing.CanCatchUp(Application.iGameTickDelay, static_cast<std::int32_t>(iWaitStart - ready)))
 		Application.CatchUpOneMillisecond();
+	// A packet forwarded on this same ordered stream still has to wait
+	// behind a missing host control. Only extend a dedicated stream.
+	const bool nonPlayingHost = directHost && !paths.tunneled && eMode == CNM_Decentral && iTargetTick < 0 &&
+		Game.Players.GetCount() >= 2 && !Game.Players.GetLocalByIndex(0);
 	timing.Update(transit, ready, late,
-		Application.iGameTickDelay, pParent->ControlRate, iTargetFPS == DefaultTargetFPS ? 0 : iTargetFPS);
+		Application.iGameTickDelay, pParent->ControlRate, iTargetFPS == DefaultTargetFPS ? 0 : iTargetFPS,
+		nonPlayingHost);
 	if (usedRelay && Game.pNetworkStatistics) Game.pNetworkStatistics->frames.Assist();
 	if (C4NetworkTest::RelayPort) C4NetworkTest::OnReady(ready, iWaitStart, transit, usedRelay);
 }

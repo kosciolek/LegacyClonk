@@ -1088,6 +1088,10 @@ void C4Network2IO::HandleFwdReq(const C4PacketFwd &rFwd, C4Network2IOConnection 
 				if (iClientID != pBy->getClientID())
 					if (rFwd.DoFwdTo(iClientID) && !nFwd.DoFwdTo(iClientID))
 						nFwd.AddClient(iClientID);
+	// A guest always sends its own decentralized control to the host
+	// in a forward request, including when it reached every peer.
+	if (rFwd.getData().getStatus() == PID_Control)
+		pBy->directControls = nFwd.getClientCnt() == 0;
 	// check count (hardcoded: broadcast for > 2 clients)
 	if (nFwd.getClientCnt() <= 2)
 	{

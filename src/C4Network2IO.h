@@ -238,6 +238,7 @@ protected:
 	bool fBroadcastTarget; // broadcast target?
 	time_t iTimestamp; // timestamp of last status change
 	std::atomic<int> iPingTime; // published by the network thread
+	std::atomic<bool> directControls{false}; // latest request needed no forwarding
 	unsigned long iLastPing; // if > iLastPong, it's the first ping that hasn't been answered yet
 	unsigned long iLastPong; // last pong received
 	C4ClientCore CCore; // client core (>= CS_HalfAccepted)
@@ -276,6 +277,7 @@ public:
 	int                    getClientID()    const { return CCore.getID(); }
 	bool                   isHost()         const { return CCore.isHost(); }
 	int                    getPingTime()    const { return iPingTime; }
+	bool                   hasDirectControls() const { return directControls; }
 	int                    getLag()         const;
 	int                    getPacketLoss()  const { return iPacketLoss; }
 	const char            *getPassword()    const { return Password.getData(); }

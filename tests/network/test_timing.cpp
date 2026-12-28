@@ -128,6 +128,35 @@ int main()
 	for (int i = 86; i < 114; ++i) phase.Update(70, i * 28, false, 28, 1);
 	assert(!phase.CanCatchUp(28, 56));
 
+	// A server with no local player can send its own controls early,
+	// leaving a round trip for a repair before other peers need them.
+	C4ControlTiming player, server, localServer, farServer;
+	player.Update(35, 100, false, 28, 1);
+	server.Update(35, 100, false, 28, 1, 0, true);
+	localServer.Update(2, 100, false, 28, 1, 0, true);
+	farServer.Update(400, 100, false, 28, 1, 0, true);
+	assert(player.PreSend() == 2);
+	// Do not send all extra controls in the startup burst.
+	assert(server.PreSend() == 2);
+	for (int i = 1; i <= 30; ++i)
+	{
+		const int before = server.PreSend();
+		server.Update(35, 100 + 28 * i, false, 28, 1, 0, true);
+		assert(server.PreSend() <= before + 1);
+	}
+	assert(server.PreSend() == 6);
+	assert(server.AverageUs() == player.AverageUs());
+	C4ControlTiming batched, custom;
+	batched.Update(35, 100, false, 28, 2, 0, true);
+	custom.Update(35, 100, false, 28, 1, 40, true);
+	assert(batched.PreSend() == 2);
+	assert(custom.PreSend() == 2);
+	assert(localServer.PreSend() == 1);
+	assert(farServer.PreSend() == C4ControlTiming::MaxPreSend);
+	// Stop using the spare capacity if the host starts playing.
+	for (int i = 31; i <= 230; ++i) server.Update(35, 100 + 28 * i, false, 28, 1);
+	assert(server.PreSend() == player.PreSend());
+
 	C4ControlTiming t;
 	std::uint32_t now = 0;
 	auto tick = [&](int transit, int delta = 56, bool late = false)

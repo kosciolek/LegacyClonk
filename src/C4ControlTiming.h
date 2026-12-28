@@ -148,7 +148,8 @@ public:
 		return sinceReplayMs >= DirectMs && sinceReplayMs < 900 && preSend > 1 && earlyMs >= frameMs;
 	}
 
-	void Update(int transitMs, std::uint32_t readyAt, bool late, int frameMs, int controlRate, int targetFPS = 0)
+	void Update(int transitMs, std::uint32_t readyAt, bool late, int frameMs, int controlRate,
+	            int targetFPS = 0, bool nonPlayingHost = false)
 	{
 		const int intervalMs = frameMs * controlRate;
 		const bool returning = sinceReplayMs >= DirectMs && sinceReplayMs < RecoveryMs;
@@ -237,7 +238,22 @@ public:
 		const int correction = pairedStalls ? 2 * frameUs : missScore >= 10 ? frameUs : 2000;
 		const int marginUs = std::max(jitterUs - 1000, correction);
 		const int budgetUs = AverageUs() + marginUs;
-		const int target = std::clamp((budgetUs + frameUs - 1) / frameUs, 1, MaxPreSend);
+		int target = std::clamp((budgetUs + frameUs - 1) / frameUs, 1, MaxPreSend);
+		if (nonPlayingHost && !targetFPS && controlRate == 1 && AverageUs() > frameUs / 2)
+		{
+			// A non-playing host has no player input to hold back. Give
+			// its own stream time for the next control to expose a loss,
+			// reordering and a round-trip repair. Bound the extra delay
+			// for administrative commands that also use this queue.
+			const int repairUs = 3 * AverageUs() + 2 * frameUs;
+			// Spread the increase over the first half second so the
+			// extra sends do not compete with the initial game state.
+			serverMs = std::min(500, serverMs + intervalMs);
+			const int limit = std::min(target + serverMs / 125, MaxPreSend);
+			target = std::clamp((repairUs + frameUs - 1) / frameUs, target, limit);
+		}
+		else
+			serverMs = 0;
 		if (target > preSend)
 		{
 			preSend = target;
@@ -272,6 +288,7 @@ private:
 	std::optional<std::uint32_t> inputDeadline;
 	int preSend{1}, averageUs{-1}, jitterUs{0};
 	int cleanMs{0};
+	int serverMs{0};
 	bool routeCushion{false};
 	int lastInterval{0}, missScore{0}, stableMs{0}, stallMemoryMs{0};
 	std::uint32_t lastReady{0};
