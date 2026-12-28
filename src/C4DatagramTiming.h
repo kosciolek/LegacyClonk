@@ -97,6 +97,39 @@ public:
 	// All mutations are under the peer's outgoing lock. Only the deadline
 	// needs to be visible to the socket scheduler without taking that lock.
 
+	struct Delivery
+	{
+		std::optional<std::uint32_t> sent;
+		bool requested{false};
+	};
+
+	void OnRequest(std::uint32_t now, Delivery &copy)
+	{
+		// A request can beat a healthy copy on a busy forwarding host.
+		// Count only a second request, at most once per copied packet.
+		if (!copy.sent) return;
+		if (!copy.requested)
+		{
+			copy.requested = true;
+			return;
+		}
+		// Exclude quick rechecks and the backlog after a long outage.
+		const auto age = now - *copy.sent;
+		copy.sent.reset();
+		if (age < 190 || age > 1000 || (reduction && now - lastCut < 500)) return;
+		// Two separate incidents suggest that copies are competing
+		// with originals. Start by halving optional traffic.
+		if (!firstRetry || now - *firstRetry > 4000) firstRetry = now;
+		else if (now - *firstRetry >= 40)
+		{
+			firstRetry.reset();
+			lastCut = now;
+			reduction = reduction ? std::min(reduction + 1, 4u) : 2;
+			count = 0;
+			timer.Cancel();
+		}
+	}
+
 	// A burst of fragments can also lose a control and a ping in the
 	// same queue. Remember that gap across separate repair requests.
 	// Always send the repairs, but avoid starting a stream of copies.
@@ -133,6 +166,13 @@ public:
 		if (now - lastLoss >= window + History) window = 0;
 		if (now - lastLoss >= window || size > MaxPayload || outstanding > 64 || count == queue.size())
 			return false;
+		if (reduction)
+		{
+			// Drain first, then rotate skipped slots across senders on
+			// a relay. Never reduce originals or requested repairs.
+			if (now - lastCut >= 30000) reduction = 0;
+			else if (now - lastCut < 500 || (number + number / 4) % 4 < reduction) return false;
+		}
 		// A host forwarding controls sends several tiny packets per step.
 		// Charge for bytes on the wire, keeping the previous budget of
 		// 40 maximum-sized copies per second. Credit is in 1/1000 bytes.
@@ -166,6 +206,9 @@ private:
 	std::uint32_t window{0}, lastLoss{0}, lastRefill{0}, credit{MaxCredit};
 	std::optional<std::uint32_t> afterBurst;
 	bool burstLoss{false};
+	std::optional<std::uint32_t> firstRetry;
+	std::uint32_t lastCut{0};
+	unsigned reduction{0};
 	struct Copy { std::uint32_t number, sent; };
 	std::array<Copy, 6> queue{};
 	unsigned count{0};

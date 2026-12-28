@@ -3087,7 +3087,9 @@ void C4NetIOUDP::Peer::OnRecv(const C4NetIOPacket &rPacket) // (mt-safe)
 				pParent->BroadcastDirect(*pPkt2Send, nr);
 			else
 			{
-				backup.OnRepair(timeGetTime(), nr, pPkt->AskCount, pPkt2Send->FragmentCnt());
+				const auto now = timeGetTime();
+				backup.OnRequest(now, pPkt2Send->GetDelivery());
+				backup.OnRepair(now, nr, pPkt->AskCount, pPkt2Send->FragmentCnt());
 				SendDirect(*pPkt2Send, nr);
 			}
 		}
@@ -3154,8 +3156,8 @@ void C4NetIOUDP::Peer::CheckTimeout()
 		{
 			// If an ACK has already removed it there is nothing to send.
 			const auto nr = backup.Take();
-			if (const auto packet = OPackets.GetPacketFrgm(nr))
-				SendDirect(*packet, nr);
+			if (const auto packet = OPackets.GetPacketFrgm(nr); packet && SendDirect(*packet, nr))
+				packet->GetDelivery() = {now};
 		}
 	}
 }

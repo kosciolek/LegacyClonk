@@ -329,6 +329,32 @@ Neither four-guest run started a stream of backups. The longest step varied from
 
 For comparison, eight more runs used the usual `--profile peer-outage` without forcing the startup loss. At seeds 7, 19, 23 and 83 with the same sample and queues, two guests at 96 kbit/s saw 4–7 hitches and four guests at 192 kbit/s saw 2–3. All upload drops happened in warmup. The relay still dropped traffic between the two guests during the outage.
 
+### When extra copies fill the upload queue
+
+A lost packet can start a series of optional backups. If the upload was already full, that traffic can cause more loss, more repairs and longer pauses. [RFC 8085 §3.3](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.3) describes the general problem with extra traffic after loss. This guard limits optional copies per peer. It cannot reserve bandwidth for the game or control other applications.
+
+The sender watches for two requests for the same packet after sending a backup. A quick request can overtake a successful copy. A very late one can come from an old backlog. Only a second request 190–1,000 ms after a copy counts, once per packet. If that happens to two packets 40–4,000 ms apart, the sender cancels pending backups and lets the queue drain for 500 ms. It then skips half of the eligible packets, rotating which positions it skips in a group. Further episodes leave a quarter protected and eventually stop backups. After 30 seconds without a cut the normal policy applies. The original packets and requested repairs go out as usual.
+
+The test deliberately leaves very little upload bandwidth per machine. It uses `--scenario track --profile control-loss --warmup 60 --frames 720` and 100 ms queues. Results are means across seeds 19, 23 and 83. For each match, drops are summed across upload queues and timing takes the worst process in each column. The server has no local input.
+
+| Players | Upload per machine | Queue drops | Hitches | Extra time in hitches (ms) | P95 queued input (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 including host | 32 kbit/s | 639 → 55 | 50.3 → 22.3 | 7,991 → 2,170 | 886 → 303 |
+| 2 plus server | 64 kbit/s | 1,839 → 210 | 83.3 → 36 | 10,787 → 2,776 | 988 → 392 |
+| 4 including host | 96 kbit/s | 2,690 → 360 | 95.3 → 52 | 8,786 → 3,890 | 731 → 445 |
+| 4 including host, forwarded | 256 kbit/s | 1,622 → 87 | 68.3 → 37.3 | 5,880 → 1,861 | 486 → 278 |
+| 2 plus server, forwarded | 128 kbit/s | 577 → 56 | 48.3 → 25 | 3,885 → 1,489 | 439 → 328 |
+| 4 including host | 120 kbit/s | 119 → 125 | 26 → 27 | 1,831 → 1,725 | 298 → 251 |
+
+The guard helps most with sustained overload. Near the limit the result was mixed. At 120 kbit/s the four-player run had one more hitch on average, with lower input delay and slightly less total time in hitches. On a slow or bursty route, losing both copies several times can look like congestion even if the upload is clear. While protection is reduced, further losses can need another round trip.
+
+```sh
+python3 -B tests/network/netbench.py --scenario track --profile control-loss --server \
+  --warmup 60 --frames 720 --seed 23 --uplink 64 100
+```
+
+A separate check dropped just one small control per guest one second after the first server control, using the WAN profile, Track, seed 23, 60 warmup and 530 measured steps. At 64 kbit/s with two guests, the worst process went from 45 hitches to 3. At 1,320 kbit/s with eight guests and forwarding it went from 47 to 36. If even a few copies overload the server, try rate 2. A possible follow-up is to reduce the byte budget along with the number of eligible packets on very busy links.
+
 ### Adjusting the input lead when the host takes over
 
 The first request for help now tells the sender to remeasure the route. Previously a guest could keep the 43 ms estimate from its direct connection even when the path through the host took 85 ms. Several later controls would arrive late, then the scheduler could overcorrect and queue six steps of input. The first sample on the replacement route now sets the estimate, with the same two-step limit on increases as a switch from TCP to UDP. Renewals keep the existing history.

@@ -424,6 +424,82 @@ int main()
 	splitBurst.OnRepair(17500, 82, 1, 1);
 	assert(splitBurst.Schedule(17500, 83, 8, 3));
 
+	// A repair may race a scheduled copy. Two requests for two
+	// different copied packets can indicate that copies add to loss.
+	using Delivery = C4DatagramBackup::Delivery;
+	C4DatagramBackup pressed;
+	pressed.OnLoss(20);
+	Delivery never{}, a{820}, b{940};
+	for (int i = 0; i < 10; ++i) pressed.OnRequest(40 + i * 60, never);
+	pressed.OnRequest(1000, a);
+	pressed.OnRequest(1070, b);
+	pressed.OnRequest(1100, a);
+	pressed.OnRequest(1240, a);
+	assert(pressed.Schedule(1250, 4, 12, 4));
+	pressed.OnRequest(1251, b);
+	assert(!pressed.Due(1260));
+	assert(!pressed.Schedule(1320, 6, 12, 3));
+	int allowed = 0;
+	for (int i = 0; i < 32; ++i)
+		if (pressed.Schedule(1800 + i * 28, i, 12, 3))
+		{
+			++allowed;
+			assert(pressed.Take() == static_cast<unsigned>(i));
+		}
+	assert(allowed == 16);
+	// Requests that raced the copy, or refer to a long outage, should
+	// not penalize the next packet. Separate slow losses should.
+	for (const auto age : {90u, 300u, 3500u})
+	{
+		C4DatagramBackup guarded;
+		guarded.OnLoss(5000);
+		for (auto when : {5100u, 6400u})
+		{
+			Delivery copy{when - age};
+			guarded.OnRequest(when - 32, copy);
+			guarded.OnRequest(when, copy);
+			guarded.OnRequest(when + 64, copy);
+		}
+		assert(guarded.Schedule(6500, 3, 12, 4) == (age != 300));
+	}
+	// One burst and a later isolated loss do not cut protection.
+	C4DatagramBackup separate;
+	separate.OnLoss(0);
+	for (auto when : {500u, 502u, 5000u})
+	{
+		Delivery copy{when - 250};
+		separate.OnRequest(when, copy);
+		separate.OnRequest(when + 32, copy);
+		assert(separate.Schedule(when + 34, 4, 12, 3));
+		assert(separate.Take() == 4);
+	}
+	// Repeat pressure progressively suppresses all the optional copies.
+	for (int cut = 2; cut <= 3; ++cut)
+	{
+		const auto start = 2000u * cut;
+		pressed.OnLoss(start);
+		for (auto offset : {0, 100})
+		{
+			Delivery copy{start + offset - 240};
+			pressed.OnRequest(start + offset, copy);
+			pressed.OnRequest(start + offset + 32, copy);
+		}
+		allowed = 0;
+		for (int i = 0; i < 16; ++i)
+			if (pressed.Schedule(start + 700 + i * 28, i, 12, 3))
+			{
+				++allowed;
+				pressed.Take();
+			}
+		assert(allowed == (3 - cut) * 4);
+	}
+	pressed.OnLoss(39000);
+	for (int i = 0; i < 16; ++i)
+	{
+		assert(pressed.Schedule(39000 + i * 28, i, 12, 3));
+		pressed.Take();
+	}
+
 	C4DatagramBackup backup;
 	assert(!backup.Schedule(100, 1, 24, 4));
 	backup.OnLoss(100);

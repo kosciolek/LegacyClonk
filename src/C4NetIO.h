@@ -517,6 +517,7 @@ protected:
 	protected:
 		// data
 		nr_t iNr;
+		C4DatagramBackup::Delivery delivery{};
 		C4NetIOPacket Data;
 		bool *pFragmentGot;
 
@@ -525,6 +526,7 @@ protected:
 		C4NetIOPacket       &GetData()       { return Data; }
 		const C4NetIOPacket &GetData() const { return Data; }
 		nr_t                 GetNr()   const { return iNr; }
+		C4DatagramBackup::Delivery &GetDelivery() { return delivery; }
 		bool                 Empty()   const { return Data.isNull(); }
 
 		// fragmention
