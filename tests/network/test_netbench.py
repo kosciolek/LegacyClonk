@@ -474,6 +474,12 @@ class LinkTests(unittest.TestCase):
                            (213, "55 01"), (8192, "80 40 00")):
             self.assertEqual(netbench.packed_tick(tick), bytes.fromhex(wire))
 
+    def test_departure_targets_the_last_executed_control_even_with_one_step_of_lead(self):
+        # A deferred packet for tick 812 can still be unsent at quit.
+        self.assertEqual(netbench.departure_tick(780, 1), 811)
+        self.assertEqual(netbench.departure_tick(780, 2), 405)
+        self.assertEqual(netbench.departure_tick(781, 2), 406)
+
     def test_departure_loses_one_guests_input_only_on_the_direct_route(self):
         self.assertEqual(netbench.route_profile("leave-input", 1, 3, 3), "leave-input")
         for pair in ((0, 3), (0, 1), (1, 2), (2, 3)):
@@ -612,6 +618,10 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fault timing"):
             compare.check_settings(forwarded, dict(forwarded, host_fault_clock=True))
         compare.check_settings(dict(forwarded, via_host=False), dict(forwarded, via_host=False, host_fault_clock=True))
+        departure = dict(baseline, profile="leave-input", fault_control=691)
+        compare.check_settings(departure, dict(departure, rate=2, fault_control=345))
+        with self.assertRaisesRegex(ValueError, "departure"):
+            compare.check_settings(departure, dict(departure, fault_control=692))
 
 
 class TraceTests(unittest.TestCase):

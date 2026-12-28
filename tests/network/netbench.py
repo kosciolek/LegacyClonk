@@ -140,6 +140,12 @@ def fault_control(warmup, rate):
     return math.ceil((warmup + 16) / rate) + 1
 
 
+def departure_tick(last, rate):
+    # A guest can quit while the next control is still waiting for a
+    # late key. Its final advance only requires the preceding turn.
+    return (last + GUEST_DRAIN_FRAMES - 1) // rate
+
+
 class UploadQueue:
     """One finite outgoing queue per machine, shared by all its UDP routes."""
 
@@ -849,7 +855,7 @@ def run(args, out):
     playing = roles[1:] if args.server else roles
     trigger = fault_control(args.warmup, args.rate or 1)
     if args.profile == "leave-input":
-        trigger = (args.frames + args.warmup + GUEST_DRAIN_FRAMES) // (args.rate or 1)
+        trigger = departure_tick(args.frames + args.warmup, args.rate or 1)
     uploads = [UploadQueue(*args.uplink) for _ in roles] if args.uplink else []
     links = {(a, b): Link(route_profile(args.profile, a, b, len(roles) - 1), args.seed + i, trigger,
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0),

@@ -502,11 +502,13 @@ python3 -B tests/network/netbench.py --scenario track --profile leave-input --se
   --frames 120 --warmup 60 --seed 23
 ```
 
-The last guest can reach the host. On the link from that guest to Client, the relay drops one input near departure and every copy of it. It selects the control tick from the packet because direct connections can start at different times. Both the targeted loss and continued play must be observed. Use `--rate 2` when testing a build that defaults to sending every other frame.
+The last guest can reach the host. On the link from that guest to Client, the relay drops the last input the departing guest executes and every copy of it. It reads the tick from the packet because direct connections can start at different times. Both the targeted loss and continued play must be observed. Use `--rate 2` when testing a build that defaults to sending every other frame.
+
+The target tick is `(warmup + frames + 32 - 1) // rate`. With one step of lead, a departing client can still be waiting for late key presses when it quits. In a 720-step test after 60 warmup steps at rate 1, the last packet on the wire was for tick 811. The earlier test aimed at tick 812 and missed the fault entirely. Repeat older tests with the same driver before comparing them if the target has changed.
 
 If a direct input is missing when the host sets the stop tick, the affected guest now asks the host for the missing controls immediately. The host can also drain buffered controls between that announcement and the command that actually removes the player. A guest short of the removal tick asks again if necessary. Otherwise it could wait for an input from the departed player before executing the command to remove them. In one four-player run the host and a guest were still exchanging pings after 85 seconds without advancing.
 
-The table gives the longest step among the remaining processes in the `leave-input` test above. The regular sample had no hitches in any of these runs.
+The table gives the longest step among the remaining processes in the original `leave-input` test with the loss at tick 212. The regular sample had no hitches in any of these runs.
 
 | Players and host | Previous recovery | Request at synchronization |
 | --- | ---: | ---: |
