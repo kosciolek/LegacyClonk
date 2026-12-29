@@ -189,13 +189,14 @@ public:
 
 	// The host can run out of inputs while a reply is in flight.
 	// Send at most one more turn each time we check for a reply.
-	void PrepareRelay(int ping, int frameMs)
+	void PrepareRelay(int ping, int frameMs, bool pair = false)
 	{
 		if (ping < 0 || preSend >= MaxPreSend) return;
 		// A full relay trip can take twice the direct transit time.
-		// Only extend a normal send window during the initial request
-		// and when the host is more than three steps away.
-		if (!serverSteps && (lastInterval || ping <= 3 * frameMs)) return;
+		// A two-step send window can run out before the reply.
+		// In a group, sending earlier can split one wait into two
+		// for the other players. Keep the longer threshold there.
+		if (!serverSteps && (lastInterval || ping <= (pair ? 2 : 3) * frameMs)) return;
 		const int direct = AverageUs() / 1000;
 		const int cap = serverSteps ? direct + (serverSteps + 2) * frameMs : 2 * direct;
 		if (std::min(ping, cap) + DispatchMs > preSend * frameMs)

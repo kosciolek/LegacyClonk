@@ -140,7 +140,7 @@ bool C4GameControlNetwork::CtrlReady(int32_t iTick) // by main thread
 		}
 		if (hostRelay.Active(now) && iTargetFPS == DefaultTargetFPS && pParent->ControlRate == 1)
 			if (auto host = pNetwork->Clients.GetHost(); host && host->getMsgConn())
-				timing.PrepareRelay(host->getMsgConn()->getPingTime(), Application.iGameTickDelay);
+				timing.PrepareRelay(host->getMsgConn()->getPingTime(), Application.iGameTickDelay, HasTwoPlayerUDP());
 	}
 	return ready;
 }

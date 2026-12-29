@@ -126,6 +126,20 @@ int main()
 	C4ControlTiming normalRelay;
 	normalRelay.Update(35, 100, false, 28, 1);
 	normalRelay.ChangeRoute();
+	// A third turn can reach the server before its first reply.
+	// A pair has no other players who would pause again on the
+	// following turn. Keep the three-step threshold for groups.
+	auto pairRelay = normalRelay;
+	pairRelay.PrepareRelay(56, 28, true);
+	assert(pairRelay.PreSend() == 2);
+	pairRelay.PrepareRelay(70, 28, true);
+	assert(pairRelay.PreSend() == 3);
+	auto replayed = pairRelay;
+	replayed.HostReplay();
+	replayed.Update(70, 350, true, 28, 1);
+	assert(replayed.PreSend() == 3);
+	pairRelay.Update(35, 350, true, 28, 1);
+	assert(pairRelay.PreSend() == 2);
 	normalRelay.PrepareRelay(70, 28);
 	assert(normalRelay.PreSend() == 2);
 	normalRelay.PrepareRelay(84, 28);

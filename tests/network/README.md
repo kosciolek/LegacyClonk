@@ -419,7 +419,7 @@ The longest pause fell in all 16 group comparisons. During help the players can 
 
 While waiting for a replay, a guest can stop sending its next turns. Other players use up the last few inputs, then have to wait for a packet to travel from the host to the guest and back again. Even a player whose connection still works can see a second pause.
 
-When the host RTT exceeds three simulation steps, the guest can send one additional turn per check until the first reply arrives. The game uses the shorter of one measured host round trip and twice the current one-way estimate, with a 5 ms dispatch margin. Players [already using a shorter direct route](#keeping-the-relay-supplied-during-an-interruption) keep their existing limit. When a reply confirms the longer route, the game keeps enough time for turns already on the way, up to twice the previous transit estimate. If the measured trip is shorter, it takes precedence. If a direct input arrives first, the extra turns drain while new inputs return to the ordinary schedule. The destinations and order of each player's controls stay the same.
+When the host RTT exceeds three simulation steps (two for a [pair on measured UDP](#supplying-the-host-with-just-two-guests)), the guest can send one additional turn per check until the first reply arrives. The game uses the shorter of one measured host round trip and twice the current one-way estimate, with a 5 ms dispatch margin. Players [already using a shorter direct route](#keeping-the-relay-supplied-during-an-interruption) keep their existing limit. When a reply confirms the longer route, the game keeps enough time for turns already on the way, up to twice the previous transit estimate. If the measured trip is shorter, it takes precedence. If a direct input arrives first, the extra turns drain while new inputs return to the ordinary schedule. The destinations and order of each player's controls stay the same.
 
 These tests compare the previous [request timing](#timing-the-request-for-help-on-the-missing-connection) alone with the same build plus this change. They used Track with `--profile peer-outage --timing-log --frames 720 --warmup 180` and seeds 7, 19, 23 and 83. Use the same unequal pings and mixed routes as above. For four players with unequal pings, leave upload unlimited. Use the same three routes when the host plays too. For equal 150 or 210 ms links set `--route` on all host links and between the two affected players, with one-way jitter of ±15 or ±21 ms respectively and no added loss. Other links keep the profile defaults. Each entry gives the average of the worst player's result in ms, except the last column which reports the host separately.
 
@@ -438,6 +438,25 @@ These tests compare the previous [request timing](#timing-the-request-for-help-o
 Total extra time for the worst player fell in 33 of 36 pairs. When the direct link fails, the first pause still includes a round trip to the host. Sending earlier can increase the delay before an input takes effect. Averaged across pairs, P95 input delay went from 256 to 250 ms locally and from 273 to 272 ms for the last other player to execute the input. Individual matches moved in both directions.
 
 For the 28 group pairs, we also checked the players outside the broken link at frames 185–275. We took the highest value per metric among these players for each match. Their longest gap fell from 361 to 185 ms on average, while their count of gaps over 100 ms rose from 1.21 to 1.93. Their total time lost to hitches in this interval fell from 421 to 286 ms. None of the updated hosts dropped packets from their upload queue during recovery. A constrained upload can still overflow at startup.
+
+### Supplying the host with just two guests
+
+For two players on a separate server with measured UDP connections, the threshold is two steps. At 70 ms RTT, the usual two turns cover 56 ms. The next turn can already be on its way when the reply arrives. In a separate trial, applying this rule to groups split a roughly 260 ms wait for the other players into adjacent waits of about 180 and 80 ms. We used the nine four-guest seeds with no upload limit from the [group tests](#checking-recovery-across-group-sizes). P95 remote input rose from 106 to 117 ms on average. Groups retain the three-step threshold.
+
+Use `--server --scenario track --profile peer-outage --sweep-keys --timing-log --frames 720 --warmup 180` and seeds 7, 19 and 23 with build `1cc5a69a` and the change to the threshold. For 60 or 80 ms RTT, set `--route` on all three links with ±6 or ±8 ms jitter each way and no added loss. The unequal links use 80 and 40 ms to Host in guest order with ±8 and ±4 ms jitter, and 25 ms between guests with ±3 ms jitter. Where shown, add `--uplink KBPS 100` and [startup loss](#when-startup-losses-also-affect-the-next-turns). Take the higher result of the two players per metric in each match, then average the three runs. All times are in ms. Server results are separate.
+
+| Links and upload | Extra time in hitches | Longest step | P95 key to draw | P95 key to walk | P95 remote input | Server extra time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 70 ms | 263 → 250 | 283 → 273 | 124 → 119 | 147 → 139 | 119 → 115 | 229 → 193 |
+| 70 ms, 96 kbit/s | 357 → 352 | 339 → 345 | 170 → 179 | 194 → 206 | 172 → 175 | 273 → 300 |
+| 70 ms, 128 kbit/s | 299 → 293 | 307 → 314 | 144 → 139 | 174 → 169 | 143 → 139 | 238 → 217 |
+| 60 ms | 244 → 236 | 262 → 264 | 109 → 106 | 131 → 135 | 107 → 105 | 209 → 182 |
+| 80 ms | 304 → 273 | 303 → 301 | 131 → 140 | 166 → 162 | 129 → 142 | 263 → 225 |
+| 80, 40 and 25 ms | 252 → 258 | 280 → 286 | 127 → 129 | 150 → 152 | 109 → 109 | 181 → 192 |
+| 70 ms, 96 kbit/s, early loss | 395 → 355 | 349 → 347 | 182 → 177 | 200 → 208 | 185 → 174 | 346 → 313 |
+| 70 ms, 96 kbit/s, late loss | 367 → 356 | 329 → 338 | 178 → 172 | 207 → 201 | 177 → 171 | 317 → 301 |
+
+The worst player's total extra time fell in 15 of 24 pairs, averaging 310 → 297 ms. Both builds had a long first pause in all 24 matches. In the next few steps (timeline rows 199–205), at least one player paused again in 13 matches before the change and 5 after. Across the full match the higher player hitch count averaged 2.83 → 2.33. On the non-playing server it went from 2.63 to 2.96. The average longest player step was 306 → 309 ms. P95 key to first pixel averaged 171 ms on both builds with all 1,536 walking starts measured in each. At 96 kbit/s without startup loss this response was 12 ms slower on average.
 
 ### Checking recovery across group sizes
 
