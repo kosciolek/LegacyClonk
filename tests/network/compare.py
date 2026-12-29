@@ -56,7 +56,7 @@ def match_metrics(run):
     server = peers.pop("Host") if run.get("server") else None
     timing = ("hitches", "hitch_excess_ms", "p99_ms", "max_ms", "step_lag_p95_ms")
     inputs = ("input_p95_ms", "input_remote_p95_ms", "input_draw_p95_ms", "input_move_p95_ms",
-              "motion_gap_max_ms")
+              "motion_gap_max_ms", "motion_jitter_p95_ms")
     result = {}
     for key in timing + inputs:
         values = [p.get(key) for p in peers.values()]

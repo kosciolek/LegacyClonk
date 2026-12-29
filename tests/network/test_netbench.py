@@ -156,9 +156,10 @@ class SuiteTests(unittest.TestCase):
     def test_server_contributes_pacing_but_has_no_keyboard_or_draw(self):
         client = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
                       input_p95_ms=83, input_remote_p95_ms=94, input_draw_p95_ms=86,
-                      input_move_p95_ms=113, motion_gap_max_ms=45, step_lag_p95_ms=7)
+                      input_move_p95_ms=113, motion_gap_max_ms=45, motion_jitter_p95_ms=7, step_lag_p95_ms=7)
         server = dict(client, fps=34, p99_ms=32, input_p95_ms=None, input_draw_p95_ms=None,
-                      input_remote_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None, step_lag_p95_ms=95)
+                      input_remote_p95_ms=None, input_move_p95_ms=None, motion_gap_max_ms=None,
+                      motion_jitter_p95_ms=None, step_lag_p95_ms=95)
         peers = {"Host": server, "Client": client, "Client2": client}
         self.assertEqual(suite.worst(peers, server=True), dict(client, fps=34, p99_ms=32, step_lag_p95_ms=95))
         self.assertEqual(netbench.failures(peers, {"p99_ms": 31, "input_p95_ms": 90}, server=True),
@@ -215,12 +216,13 @@ class SuiteTests(unittest.TestCase):
     def test_suite_reports_worst_peer_per_metric(self):
         host = dict(fps=35, p99_ms=30, max_ms=43, hitches=1, hitch_excess_ms=15,
                     input_p95_ms=83, input_remote_p95_ms=91, input_draw_p95_ms=None,
-                    input_move_p95_ms=None, motion_gap_max_ms=None, step_lag_p95_ms=25)
+                    input_move_p95_ms=None, motion_gap_max_ms=None, motion_jitter_p95_ms=None, step_lag_p95_ms=25)
         client = dict(host, fps=34, p99_ms=32, max_ms=41, hitches=0, hitch_excess_ms=0, input_p95_ms=55)
         result = suite.worst({"Host": host, "Client": client})
         self.assertEqual(result, dict(fps=34, p99_ms=32, max_ms=43, hitches=1, hitch_excess_ms=15,
                                       input_p95_ms=83, input_remote_p95_ms=91, input_draw_p95_ms=None,
-                                      input_move_p95_ms=None, motion_gap_max_ms=None, step_lag_p95_ms=25))
+                                      input_move_p95_ms=None, motion_gap_max_ms=None,
+                                      motion_jitter_p95_ms=None, step_lag_p95_ms=25))
 
 
 class LauncherTests(unittest.TestCase):
@@ -961,10 +963,31 @@ NET,present,98500,3,1,3,3
         self.assertEqual(stats["present_p99_ms"], 14)
         self.assertEqual(stats["motion_gap_p99_ms"], 56)
         self.assertEqual(stats["motion_gap_max_ms"], 56)
+        self.assertEqual(stats["motion_jitter_p95_ms"], 42)
+        self.assertEqual([s.motion_jitter_ms for s in timeline], [42, 42])
+        self.assertEqual(netbench.summarize(data, 2, 3)["motion_jitter_p95_ms"], 0)
         self.assertEqual([s.motion_gap_ms for s in timeline], [56, 14])
         self.assertEqual(netbench.summarize(data, 2, 3)["motion_gap_max_ms"], 14)
         data.presents = [(*p[:4], 0) for p in data.presents]
         self.assertIsNone(netbench.summarize(data, 1, 3)["motion_gap_max_ms"])
+        self.assertIsNone(netbench.summarize(data, 1, 3)["motion_jitter_p95_ms"])
+
+    def test_motion_jitter_detects_uneven_intervals_at_the_same_rate(self):
+        data = netbench.read_trace("""NET,tick,0,500,1,1,2,1,1,2,7,9,10,1
+NET,tick,28000,28500,2,2,2,1,1,2,7,9,10,1
+NET,tick,56000,56500,3,3,2,1,1,2,7,9,10,1
+""")
+        # Five visible positions at alternating intervals of 18 and 10 ms.
+        data.presents = [(t * 1000, 1 + t // 28, 1, 1, 3) for t in (0, 18, 28, 46, 56)]
+        stats = netbench.summarize(data, 1, 3)
+        self.assertEqual(stats["motion_fps"], 71.43)
+        self.assertEqual(stats["motion_jitter_p95_ms"], 8)
+        self.assertEqual(compare.match_metrics({"peers": {"Client": stats}})["motion_jitter_p95_ms"], 8)
+        # Two gaps separated by a missing motion sample are not consecutive.
+        data.presents[2] = (28000, 2, 1, 1, None)
+        separated = []
+        self.assertIsNone(netbench.summarize(data, 1, 3, separated)["motion_jitter_p95_ms"])
+        self.assertEqual([s.motion_jitter_ms for s in separated], [None, None])
 
     def test_motion_limits_apply_to_every_player_but_skip_the_console_server(self):
         peers = {"Host": {"motion_gap_max_ms": None}, "Client": {"motion_gap_max_ms": 14},

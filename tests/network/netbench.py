@@ -478,6 +478,7 @@ class Sample:
     input_move_ms: Optional[float] = None
     input_remote_ms: Optional[float] = None
     step_lag_ms: Optional[float] = None
+    motion_jitter_ms: Optional[float] = None
 
 
 def first_move(times, cursor, sent, direction, next_input):
@@ -526,7 +527,8 @@ def summarize(trace, first, last, timeline=None, peers=(), starts=None):
         samples[b.frame - 1].draw_gap_ms = (b.end - a.end) / 1000
     presents = [p for p in trace.presents if first <= p[1] <= last]
     present_gaps, movements, motion_gaps = [], [], []
-    last_motion = None
+    motion_changes = []
+    last_motion = last_gap_us = None
     for (start, frame, _, blended, previous), (end, _, _, _, motion) in zip(presents, presents[1:]):
         if frame >= last:
             break
@@ -541,11 +543,19 @@ def summarize(trace, first, last, timeline=None, peers=(), starts=None):
         # A blocked game can keep drawing the same positions. Include
         # those draws in the gap between two visible movements.
         if previous is None:
-            last_motion = None
+            last_motion = last_gap_us = None
         elif previous:
             last_motion = start
         if motion and last_motion is not None:
-            elapsed = (end - last_motion) / 1000
+            gap_us = end - last_motion
+            elapsed = gap_us / 1000
+            # Alternating long and short gaps can feel uneven even at
+            # a steady average draw rate and with no simulation stalls.
+            if last_gap_us is not None:
+                change = abs(gap_us - last_gap_us) / 1000
+                motion_changes.append(change)
+                row.motion_jitter_ms = max(row.motion_jitter_ms or 0, change)
+            last_gap_us = gap_us
             motion_gaps.append(elapsed)
             row.motion_gap_ms = max(row.motion_gap_ms or 0, elapsed)
     for frame, offset, resume, transit in trace.deadlines:
@@ -646,6 +656,7 @@ def summarize(trace, first, last, timeline=None, peers=(), starts=None):
             if movements and len(movements) == len(present_gaps) else None,
         motion_p95_px=percentile(movements, .95),
         motion_gap_p99_ms=percentile(motion_gaps, .99),
+        motion_jitter_p95_ms=percentile(motion_changes, .95),
         motion_gap_max_ms=round(max(motion_gaps), 2) if motion_gaps else None,
         interpolated_draws=sum(s.interpolated_objects > 0 for s in samples.values()),
         work_p95_ms=percentile([s.work_ms for s in samples.values()], .95),
@@ -1024,6 +1035,7 @@ def main():
     parser.add_argument("--max-input-draw-ms", type=float, help="P95 from local input to first completed draw")
     parser.add_argument("--max-p99-present-ms", type=float, help="P99 interval between completed draws")
     parser.add_argument("--max-motion-gap-ms", type=float, help="longest gap between draws with visible movement")
+    parser.add_argument("--max-motion-jitter-ms", type=float, help="limit P95 change between consecutive motion gaps")
     parser.add_argument("--max-input-move-ms", type=float, help="P95 from a left or right press to the first pixel of movement")
     parser.add_argument("--max-gap-ms", type=float)
     parser.add_argument("--max-step-lag-ms", type=float, help="maximum delay behind the first peer to advance each step")
@@ -1080,6 +1092,7 @@ def main():
         parser.error("temporary blocks need positive seconds and decentralized controls")
     if (args.keyboard or args.no_smoothing or args.smooth_host or args.min_present_fps is not None
             or args.min_motion_fps is not None or args.max_motion_gap_ms is not None
+            or args.max_motion_jitter_ms is not None
             or args.max_input_move_ms is not None or args.max_input_draw_ms is not None or args.max_p99_present_ms is not None):
         args.render = True
     if args.frames < 40 or args.warmup < 10:
@@ -1103,6 +1116,7 @@ def main():
                       input_remote_p95_ms=args.max_input_remote_ms,
                       input_draw_p95_ms=args.max_input_draw_ms, present_p99_ms=args.max_p99_present_ms,
                       motion_gap_max_ms=args.max_motion_gap_ms,
+                      motion_jitter_p95_ms=args.max_motion_jitter_ms,
                       input_move_p95_ms=args.max_input_move_ms,
                       hitches=args.max_hitches), server=args.server)
     queue_limits = dict(dropped=args.max_queue_drops, recovery_drops=args.max_recovery_drops)

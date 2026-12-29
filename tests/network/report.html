@@ -115,10 +115,10 @@ const motion = Object.values(run.peers).some(s => s.motion_fps != null);
 const walking = Object.values(run.peers).some(s => s.input_presses);
 if (run.render) table("drawing", ["Draws/s","P99 present (ms)","P95 first draw (ms)","P95 full draw (ms)",
     ...(walking ? ["P95 first pixel (ms)","Starts / presses"] : []),
-    ...(motion ? ["Moving draws/s","P95 travel (px)","P99 motion gap (ms)","Max motion gap (ms)"] : [])],
+    ...(motion ? ["Moving draws/s","P95 travel (px)","P95 motion jitter (ms)","P99 motion gap (ms)","Max motion gap (ms)"] : [])],
     Object.values(run.peers).map(s => [s.present_fps,s.present_p99_ms,s.input_draw_p95_ms,s.input_full_draw_p95_ms,
         ...(walking ? [s.input_move_p95_ms, s.input_presses ? s.input_moves + " / " + s.input_presses : null] : []),
-        ...(motion ? [s.motion_fps,s.motion_p95_px,s.motion_gap_p99_ms,s.motion_gap_max_ms] : [])]));
+        ...(motion ? [s.motion_fps,s.motion_p95_px,s.motion_jitter_p95_ms,s.motion_gap_p99_ms,s.motion_gap_max_ms] : [])]));
 const recovery = Object.values(run.uploads || {}).some(q => q.recovery_drops != null);
 if (run.uplink) table("upload", ["Sent with headers (KiB)", "P95 queue (ms)", "Max queue (ms)", "Queue drops",
     ...(recovery ? ["Drops since outage"] : [])],
@@ -139,6 +139,7 @@ const plots = [
     ["work_ms","Simulation and drawing","Time spent in each successful update (ms)"],
     ["longest_present_ms","Presentation gap","Longest interval between completed draws in this step (ms)",hitch],
     ["motion_gap_ms","Motion gap","Time between draws with visible movement, including repeated positions (ms)",hitch],
+    ["motion_jitter_ms","Motion jitter","Largest absolute change from the preceding motion gap (ms)"],
     ["max_motion_px","Object motion","Largest change in a visible object's X or Y between draws, excluding camera movement (px)"]
 ];
 const fmt = value => value == null ? null : Number(value.toFixed(2));
@@ -161,7 +162,8 @@ function inspect(index) {
         ...(assisted ? ["Host assistance"] : []),
         ...(sampling ? ["Sample (ms)"] : []),
         ...(walking ? ["First pixel (ms)"] : []),
-        ...(run.render ? ["First draw (ms)","Full draw (ms)","Blended"] : []), ...(motion ? ["Travel (px)","Motion gap (ms)"] : [])],
+        ...(run.render ? ["First draw (ms)","Full draw (ms)","Blended"] : []),
+        ...(motion ? ["Travel (px)","Motion gap (ms)","Jitter (ms)"] : [])],
         visible.map(i => {
             const s = series[i];
             const t = Object.fromEntries(Object.entries(s).map(([key,values]) => [key, values[current]]));
@@ -172,7 +174,7 @@ function inspect(index) {
             ...(sampling ? [fmt(t.sample_ms)] : []),
             ...(walking ? [fmt(t.input_move_ms)] : []),
             ...(run.render ? [fmt(t.input_draw_ms),fmt(t.input_full_draw_ms),t.interpolated_objects] : []),
-            ...(motion ? [t.max_motion_px,fmt(t.motion_gap_ms)] : [])];}), visible);
+            ...(motion ? [t.max_motion_px,fmt(t.motion_gap_ms),fmt(t.motion_jitter_ms)] : [])];}), visible);
     document.querySelectorAll(".cursor").forEach(line => {
         const x = 45 + (current - first) * (line.ownerSVGElement.viewBox.baseVal.width - 53) / (shown - 1);
         line.setAttribute("x1",x); line.setAttribute("x2",x);
