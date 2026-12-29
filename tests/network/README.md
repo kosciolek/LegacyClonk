@@ -583,7 +583,7 @@ python3 -B tests/network/netbench.py --server --scenario track --profile peer-ou
 
 ### Avoiding a flood of copies during startup
 
-A fragmented packet can fill an upload queue. The rest of the same burst can include controls and a ping. One guest asked for a fragment, the next control and a ping together. Even when the first two packets were excluded from loss detection, the ping could still start eight seconds of copies. A later request for just the ping had the same effect. The sender now remembers loss of the first packet after the transfer or a request for multiple packets in that burst. In either case it suppresses extra copies across the first three packet numbers after the transfer, even on a retry. Each requested repair still goes out. An isolated loss of the second or third packet can still start protection. A trial that ignored all three delayed protection and raised P99 step time from 40 to 75 ms in a four-player loss test.
+A fragmented packet can fill an upload queue. The rest of the same burst can include controls and a ping. One guest asked for a fragment, the next control and a ping together. Even when the first two packets were excluded from loss detection, the ping could still start eight seconds of copies. A later request for just the ping had the same effect. The sender now remembers loss of the first packet after the transfer or a request for multiple packets in that burst. In either case it suppresses extra copies across at least the first three packet numbers after the transfer, even on a retry. Each requested repair still goes out. An isolated loss of the second or third packet can still start protection. A trial that ignored all three delayed protection and raised P99 step time from 40 to 75 ms in a four-player loss test.
 
 In a targeted test the relay discarded the next three original unicast datagrams after the first 512-byte control fragment from the server to each of the first two guests. Both builds used paced repair and adjusted input timing on host takeover. These single runs used Track, seed 19, 530 measured steps and 60 warmup steps. Each sender had its own 100 ms upload queue. Queue drops exclude the additional injected losses.
 
@@ -596,6 +596,45 @@ In a targeted test the relay discarded the next three original unicast datagrams
 Neither four-guest run started a stream of backups. The longest step varied from 402 to 67 ms. In the second, the host was already helping both affected guests during startup, so the first missing inputs reached them sooner. In a separate trial that help expired as the direct link failed. A guest had to ask for it again. See [remaining hitches](#remaining-hitches-and-possible-follow-up-work).
 
 For comparison, eight more runs used the usual `--profile peer-outage` without forcing the startup loss. At seeds 7, 19, 23 and 83 with the same sample and queues, two guests at 96 kbit/s saw 4–7 hitches and four guests at 192 kbit/s saw 2–3. All upload drops happened in warmup. The relay still dropped traffic between the two guests during the outage.
+
+### When startup losses also affect the next turns
+
+In a five-guest game at 256 kbit/s the host dropped 29 packets from its queue while helping two guests reconnect. The trouble had started before that outage. Its first fragmented control filled the queue, then a later control went missing behind the repairs. In the first five seconds alone the host sent 763 repeat controls with no previous request for that packet number. Eight guests at 512 kbit/s had a similar episode with 117 queue drops after the outage began.
+
+When a request names several packets including the first one after a fragmented message, the sender now treats the next ten packet numbers starting with that one as part of the same burst. This matches the maximum batch of repairs. It still sends every requested repair. These losses alone cannot start a stream of optional copies. An isolated loss of the first packet still covers three numbers. A new loss beyond the protected burst starts copies as usual.
+
+We reproduced the pattern with an instrumented relay before adding it to the benchmark. On each host-to-guest link, let N be the first sequence number after the first fragmented control. The relay dropped original packets only, leaving retries alone.
+
+* A (`--startup-loss early`) dropped N−1, N, N+3 and N+4.
+* B (`--startup-loss late`) dropped N−1, N, N+5, N+6 and N+8, including packets that can carry the next ping.
+
+Each row compares a pair of Track runs with a standalone server, seed 23, 720 measured steps and 180 warmup steps. Use `--uplink KBPS 100` on all senders and `--profile peer-outage` except for rows with no recovery count, which use `--profile wan`. The distant pair has 150 ±15 ms RTT to the host and 25 ±3 ms to each other. The mixed row uses [the group replay settings](#when-other-players-also-ask-for-help). The unequal row has 145 ±15 and 105 ±13 ms to the host. Jitter applies in each direction.
+
+The original relay injected losses after calculating jitter. The benchmark now drops the same target numbers before sampling jitter, so the exact delays can differ at the same seed.
+
+Copies count repeat host controls in the first five seconds from the start of the fragmented control, excluding any packet number the guest had already requested. Drops count upload queue losses on all senders, excluding additional drops by the relay. Recovery starts at the direct outage and includes all queues through shutdown. The final three columns use the worst player in ms.
+
+| Pattern | Guests and kbit/s | Copies | Drops | Drops from recovery | Extra time in hitches | P95 local input | P95 remote input |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 4, distant pair at 192 | 648 → 0 | 190 → 11 | 179 → 0 | 1081 → 405 | 366 → 226 | 440 → 244 |
+| A | 2 at 96 | 340 → 0 | 198 → 3 | 195 → 0 | 2213 → 371 | 419 → 141 | 545 → 145 |
+| A | 2, distant at 96 | 334 → 0 | 236 → 4 | 233 → 1 | 3195 → 413 | 560 → 253 | 592 → 251 |
+| A | 4 at 192 | 668 → 0 | 74 → 12 | 62 → 0 | 528 → 303 | 248 → 141 | 248 → 171 |
+| A | 8 at 512 | 1477 → 0 | 116 → 78 | 47 → 0 | 525 → 281 | 196 → 113 | 310 → 153 |
+| A | 2 at 64 | 165 → 0 | 24 → 4 | — | 0 → 22 | 114 → 86 | 122 → 111 |
+| A | 4 at 192 | 668 → 0 | 11 → 11 | — | 0 → 0 | 87 → 85 | 94 → 94 |
+| A | 2, unequal at 128 | 338 → 0 | 0 → 0 | — | 0 → 0 | 86 → 85 | 93 → 109 |
+| B | 5, mixed at 256 | 764 → 82 | 72 → 19 | 46 → 0 | 769 → 864 | 398 → 281 | 411 → 320 |
+| B | 4, distant pair at 192 | 617 → 0 | 49 → 17 | 38 → 0 | 758 → 338 | 294 → 201 | 301 → 238 |
+| B | 2 at 96 | 318 → 0 | 203 → 3 | 200 → 0 | 1990 → 342 | 323 → 162 | 449 → 168 |
+| B | 2, distant at 96 | 338 → 0 | 148 → 3 | 145 → 0 | 1763 → 484 | 439 → 242 | 610 → 250 |
+| B | 8 at 512 | 1507 → 0 | 58 → 60 | 0 → 0 | 342 → 248 | 122 → 113 | 163 → 137 |
+| B | 2 at 64 | 113 → 0 | 284 → 4 | — | 1878 → 0 | 468 → 112 | 455 → 119 |
+| B | 4 at 192 | 638 → 0 | 11 → 11 | — | 0 → 0 | 86 → 86 | 90 → 99 |
+
+The new `startup-upload` suite case paired a console run and a windowed run for each build and seed (7, 19, 23 and 83). Recovery drops across all three queues fell from 97–231 per match to 0. The mean extra time in hitches on the worse player fell from 1911 to 392 ms. The longest pause remained (391 → 342 ms averaged over matches, taking the worst of all three processes). For the four windowed pairs, P95 key to first draw averaged 461 → 179 ms over all measured keys. Counting just walking starts, P95 time to the first pixel of a walk averaged 427 → 209 ms.
+
+Fewer copies help when the queue is full. A separate loss during those ten numbers can also miss protection. In the five-guest pair, the worst player spent 95 ms more in hitches despite lower input delays, and the 64 kbit/s test in A gained one hitch costing 22 ms. The mixed test includes random loss as well as forced losses. Run several seeds when comparing builds.
 
 ### When extra copies fill the upload queue
 

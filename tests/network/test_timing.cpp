@@ -624,8 +624,19 @@ int main()
 	afterBurst.OnRepair(17400, 46, 1, 1);
 	afterBurst.OnRepair(17400, 47, 1, 1);
 	assert(!afterBurst.Schedule(17400, 48, 8, 3));
-	afterBurst.OnRepair(17500, 48, 1, 1);
-	assert(afterBurst.Schedule(17500, 49, 8, 3));
+	// With the first control among several losses, the same full
+	// upload queue can also drop the first batch after the pause.
+	afterBurst.OnRepair(17500, 48, 2, 1);
+	afterBurst.OnRepair(17500, 49, 2, 1);
+	afterBurst.OnRepair(17600, 51, 1, 1);
+	assert(!afterBurst.Schedule(17600, 52, 8, 3));
+	afterBurst.OnRepair(17650, 53, 1, 1);
+	assert(!afterBurst.Schedule(17650, 54, 8, 3));
+	afterBurst.OnRepair(17680, 45, 1, 1);
+	afterBurst.OnRepair(17690, 54, 1, 1);
+	assert(!afterBurst.Schedule(17690, 55, 8, 3));
+	afterBurst.OnRepair(17700, 55, 1, 1);
+	assert(afterBurst.Schedule(17700, 56, 8, 3));
 
 	// If the transfer and its next packet made it, an isolated
 	// control loss should start protection right away.
@@ -638,9 +649,12 @@ int main()
 	splitBurst.OnRepair(17300, 45, 1, 1);
 	splitBurst.OnRepair(17400, 46, 1, 1);
 	assert(!splitBurst.Schedule(17400, 47, 8, 3));
+	// A loss of the first control alone only covers three packets.
+	splitBurst.OnRepair(17500, 48, 1, 1);
+	assert(splitBurst.Schedule(17500, 49, 8, 3));
 	splitBurst.MarkBurstEnd(80);
-	splitBurst.OnRepair(17500, 82, 1, 1);
-	assert(splitBurst.Schedule(17500, 83, 8, 3));
+	splitBurst.OnRepair(35000, 82, 1, 1);
+	assert(splitBurst.Schedule(35000, 83, 8, 3));
 
 	// A repair may race a scheduled copy. Two requests for two
 	// different copied packets can indicate that copies add to loss.

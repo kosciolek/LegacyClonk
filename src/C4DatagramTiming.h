@@ -136,14 +136,21 @@ public:
 	void MarkBurstEnd(std::uint32_t next)
 	{
 		afterBurst = next;
-		burstLoss = false;
+		burstGuard = 0;
 	}
 	void OnRepair(std::uint32_t now, std::uint32_t number, unsigned requested, std::size_t fragments)
 	{
-		if (afterBurst && number - *afterBurst < C4DatagramRepair::SmallGap)
+		if (afterBurst)
 		{
-			if (number == *afterBurst || requested > 1) burstLoss = true;
-			if (burstLoss) return;
+			const auto offset = number - *afterBurst;
+			constexpr auto gap = C4DatagramRepair::SmallGap;
+			// Several losses including the very next packet suggest
+			// a full queue. The next turns and a ping can be lost
+			// behind the same repairs. Cover one request's worth
+			// of packets and keep retries from shortening the guard.
+			if (offset == 0 && requested > 1) burstGuard = C4DatagramRepair::MaxAsk;
+			else if (!burstGuard && offset < gap && (offset == 0 || requested > 1)) burstGuard = gap;
+			if (offset < burstGuard) return;
 		}
 		if (requested <= C4DatagramRepair::SmallGap && fragments == 1) OnLoss(now);
 	}
@@ -205,7 +212,7 @@ private:
 	static constexpr std::uint32_t BurstMs = 75, MaxCredit = BurstMs * BytesPerSecond, Delay = 10;
 	std::uint32_t window{0}, lastLoss{0}, lastRefill{0}, credit{MaxCredit};
 	std::optional<std::uint32_t> afterBurst;
-	bool burstLoss{false};
+	unsigned burstGuard{0};
 	std::optional<std::uint32_t> firstRetry;
 	std::uint32_t lastCut{0};
 	unsigned reduction{0};
