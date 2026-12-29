@@ -62,6 +62,8 @@ Turn on **Options → Network → Log network timing** or enter `/netlog on` for
 
 ## Checking the results
 
+In a [second group comparison](tests/network/README.md#checking-recovery-across-group-sizes) with a four-second interruption between two guests, the worst player's extra time in hitches averaged 384 → 269 ms with six guests at 384 kbit/s and 574 → 285 ms with eight at 512 kbit/s. With unlimited upload and four guests, the longest pause averaged 276 ms in both builds. Extra time in hitches rose by 6 ms per match.
+
 | Tool | What it shows | Limits |
 | --- | --- | --- |
 | [Record a real game](tests/network/README.md#recording-a-real-match) from Options → Network or with `/netlog on`. Mark a pause with `/netlog mark`. | In a two-guest test the recording showed that controls arrived 251 ms late during a 280 ms gap and the host supplied missing input. The file also distinguishes direct UDP, TCP and forwarding. | Off by default. Up to 50 MB per profile, one background writer and a bounded queue. Slow disks can drop rows. One machine sees only its own routes. |

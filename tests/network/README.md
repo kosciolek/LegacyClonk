@@ -439,6 +439,34 @@ Total extra time for the worst player fell in 33 of 36 pairs. When the direct li
 
 For the 28 group pairs, we also checked the players outside the broken link at frames 185–275. We took the highest value per metric among these players for each match. Their longest gap fell from 361 to 185 ms on average, while their count of gaps over 100 ms rose from 1.21 to 1.93. Their total time lost to hitches in this interval fell from 421 to 286 ms. None of the updated hosts dropped packets from their upload queue during recovery. A constrained upload can still overflow at startup.
 
+### Checking recovery across group sizes
+
+Run the same current benchmark with each pair of archived launchers. These comparisons use a separate server, Track, `--profile peer-outage --warmup 180 --frames 720` and a four-second interruption between the first two guests. For each match, take the highest value per metric among the players, then average the results. Times are in ms. The last column measures the server separately. Recovery drops count packets discarded by all upload queues from the interruption until shutdown.
+
+For the first comparison, use builds `44eeae78` and `3bacf501` with seeds 11, 29, 53, 71, 97, 113, 193, 227 and 283. This checks the combined changes since the [earlier group comparison](#when-other-players-also-ask-for-help). Every link starts at 70 ms RTT with ±7 ms jitter each way. Where shown, set `--uplink KBPS 100` on all machines.
+
+| Guests and kbit/s | Recovery drops | Extra time in hitches | Longest step | P95 local input | P95 remote input | Server extra time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 guests, unlimited | — | 264 → 270 | 276 → 276 | 107 → 98 | 112 → 106 | 229 → 228 |
+| 6 guests, 384 | 6.9 → 0 | 384 → 269 | 320 → 284 | 121 → 120 | 154 → 138 | 325 → 220 |
+| 8 guests, 512 | 48.8 → 0 | 574 → 285 | 345 → 285 | 127 → 121 | 144 → 141 | 523 → 239 |
+
+All 18 pairs with a limit had less extra time in hitches on the updated build. Four guests without a limit saw 6 ms more on average. The median change was +4 ms. Most matches on both builds had a second short pause about three steps after losing contact. At seed 71, two pauses of 50 and 43 ms appeared in the updated run after the initial gap. The host can receive a request for help before it has the next turns from that guest.
+
+For the second comparison, use builds `37837e4b` and `3bacf501` with `--sweep-keys --timing-log` and seeds 37 and 67. The changes include [request timing](#timing-the-request-for-help-on-the-missing-connection), [sending turns during the wait](#supplying-the-host-during-a-long-round-trip) and [startup loss handling](#when-startup-losses-also-affect-the-next-turns). Use the same routes as the long round trip tests above. The nearby players have 25 ±3 ms RTT to one another and 150 ±15 ms to the server, with 192 kbit/s uploads. Only the first two players have those special routes.
+
+| Setup | Extra time in hitches | Longest step | P95 key to draw | P95 key to walk | P95 remote input | Server extra time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 guests, unequal pings | 813 → 400 | 707 → 416 | 291 → 281 | 281 → 292 | 310 → 304 | 702 → 284 |
+| 8 guests, mixed delays and loss | 923 → 595 | 681 → 474 | 319 → 302 | 312 → 271 | 323 → 307 | 850 → 418 |
+| 5 guests, mixed delays and loss | 937 → 722 | 707 → 484 | 331 → 299 | 314 → 280 | 333 → 324 | 834 → 518 |
+| 4 guests, nearby players and distant server | 626 → 379 | 567 → 361 | 246 → 239 | 265 → 266 | 252 → 262 | 525 → 304 |
+| 4 guests, 150 ms to the server for everyone | 572 → 513 | 523 → 518 | 224 → 232 | 263 → 263 | 272 → 273 | 476 → 452 |
+| 2 guests, 150 ms | 576 → 511 | 532 → 519 | 218 → 225 | 251 → 248 | 218 → 224 | 491 → 426 |
+| 2 guests, 210 ms | 823 → 681 | 719 → 709 | 296 → 281 | 295 → 291 | 294 → 281 | 751 → 567 |
+
+The worst player's extra time in hitches fell in all 14 pairs, averaging 753 → 543 ms. P95 key to first draw improved in seven and rose in seven. Walking times include only starts from rest that moved before the next key. The benchmark matched 2,023 of 2,112 presses before the changes and 2,019 afterwards. With two guests at 210 ms it matched 102 of 128 and 100 of 128 respectively. Those percentiles omit many presses.
+
 ### Connecting guests with different pings
 
 The first guest can try to connect while the second is still joining. If that handshake fails, the second guest can call back before the next cleanup pass. The lookup used to find the failed attempt and reject the new connection. Failed UDP handshakes now release the address immediately. A fresh attempt still goes through the normal acceptance checks. TCP, connections with packets to recover and the retry schedule are unchanged.
@@ -636,6 +664,17 @@ The new `startup-upload` suite case paired a console run and a windowed run for 
 
 Fewer copies help when the queue is full. A separate loss during those ten numbers can also miss protection. In the five-guest pair, the worst player spent 95 ms more in hitches despite lower input delays, and the 64 kbit/s test in A gained one hitch costing 22 ms. The mixed test includes random loss as well as forced losses. Run several seeds when comparing builds.
 
+For another check on the five-guest result, use builds `49d7d025` and `3bacf501`, `--startup-loss late`, the same mixed routes and seeds 7, 19, 23, 37 and 83. These are averages with the [same counting rules](#checking-recovery-across-group-sizes).
+
+| Guests and kbit/s | Recovery drops | Extra time in hitches | Longest step | P95 local input | P95 remote input | Server extra time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 guests at 256 | 8.6 → 0 | 774 → 697 | 491 → 450 | 333 → 280 | 374 → 299 | 573 → 579 |
+| 8 guests at 512 | 0 → 0 | 666 → 664 | 418 → 450 | 296 → 296 | 326 → 311 | 570 → 535 |
+
+The five-guest tests had lower P95 local input times in all five pairs. Three pairs had more extra time in hitches. For eight guests, the total changed little and the longest step increased by 32 ms on average. Neither eight-guest build dropped anything from the queue during recovery. In the first five seconds, host copies without a prior request fell from 1,413 to 150 on average. The new rule reduces traffic even when the queue has room. It can leave the next loss without a backup.
+
+Even without forced losses, the timing of the first transfer can affect the outcome on a tight upload. With `--profile control-loss`, a separate server, two guests and `--uplink 64 100`, results varied widely. Across seeds 7, 19 and 23 the worst player's average extra time was 2.67 → 2.75 seconds. At seeds 7 and 19 neither build received a request that could have changed the new decision. At seed 23 the total fell from 2.51 to 1.66 seconds. With sustained loss the upload can still fill again.
+
 ### When extra copies fill the upload queue
 
 A lost packet can start a series of optional backups. If the upload was already full, that traffic can cause more loss, more repairs and longer pauses. [RFC 8085 §3.3](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.3) describes the general problem with extra traffic after loss. This guard limits optional copies per peer. It cannot reserve bandwidth for the game or control other applications.
@@ -795,7 +834,7 @@ python3 -B tests/network/netbench.py --profile wan --frames 600 --warmup 60 \
   --max-p99-ms 36 --max-input-ms 65
 ```
 
-After the first build, you can also run the two fast suites with CTest. They work without a display or network access. The Python suite is registered when Python 3.9 or later is available.
+After the first build, you can also run the C++ and Python tests with CTest. They work without a display or network access. The Python tests are registered when Python 3.9 or later is available.
 
 ```sh
 cmake -S . -B mac-local/build/engine -DUSE_TESTS=ON
