@@ -88,6 +88,16 @@ class SuiteTests(unittest.TestCase):
             self.assertGreaterEqual(int(args[args.index("--warmup") + 1]), 150)
             self.assertEqual(args[args.index("--max-queue-drops") + 1], "0")
 
+    def test_startup_loss_precedes_the_outage_on_the_guest_link(self):
+        self.assertNotIn("startup-upload", suite.select_cases(None))
+        for sweep in (True, False):
+            args = suite.arguments("startup-upload", 23, sweep)
+            self.assertIn("--server --profile peer-outage", " ".join(args))
+            self.assertIn("--startup-loss early", " ".join(args))
+            self.assertIn("--uplink 96 100", " ".join(args))
+            self.assertGreaterEqual(int(args[args.index("--warmup") + 1]), 150)
+            self.assertIn("--max-recovery-drops", args)
+
     def test_large_group_checks_each_queue_from_the_outage_onward(self):
         self.assertNotIn("eight-upload", suite.select_cases(None))
         for sweep in (True, False):
@@ -328,6 +338,25 @@ class LinkTests(unittest.TestCase):
         self.assertAlmostEqual(second.delay_ms(control, True, 1.030), 6.2)
         self.assertEqual(second.repeated, 1)
         second.validate(require_direct=True)
+
+    def test_startup_loss_uses_the_last_fragment_and_spares_retries(self):
+        def packet(nr, start, size, content):
+            return struct.pack("=BIII", 4, nr, start, size) + content
+        for pattern, targets in (("early", {22, 23, 26, 27}), ("late", {22, 23, 28, 29, 31})):
+            link = netbench.Link("wan", 7, startup_loss=pattern)
+            # A full datagram alone does not imply fragmentation.
+            full = b"\x40" + bytes(498)
+            self.assertIsNotNone(link.delay_ms(packet(10, 10, 499, full), True))
+            with self.assertRaisesRegex(ValueError, "startup"):
+                link.validate()
+            for nr in range(20, 33):
+                data = (packet(nr, 20, 1000, full if nr < 22 else b"xy") if nr <= 22
+                        else packet(nr, nr, 1, b"\x40"))
+                self.assertIsNotNone(link.delay_ms(data, False))
+                self.assertEqual(link.delay_ms(data, True) is None, nr in targets)
+                self.assertIsNotNone(link.delay_ms(data, True))
+            link.validate()
+            self.assertEqual(link.dropped, len(targets))
 
     def test_control_loss_ignores_backups_acks_and_opposite_traffic(self):
         def drops(seed, noisy):
@@ -743,6 +772,9 @@ class ComparisonTests(unittest.TestCase):
         baseline = dict(profile="wan", seed=7, rate=1, mode=0, frame_ms=28, frames=600, warmup=60,
                         keyboard=False, render=False, via_host=False, scenario="game.c4s", peers={"Host": {}})
         compare.check_settings(baseline, dict(baseline, rate=2))
+        compare.check_settings(baseline, dict(baseline, startup_loss=None))
+        with self.assertRaisesRegex(ValueError, "startup_loss"):
+            compare.check_settings(baseline, dict(baseline, startup_loss="late"))
         for field, value in (("seed", 3), ("mode", 1), ("frames", 599), ("profile", "lan"),
                              ("keyboard", True), ("via_host", True), ("peers", {"Client": {}})):
             with self.assertRaisesRegex(ValueError, field):

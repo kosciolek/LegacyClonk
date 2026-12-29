@@ -806,6 +806,8 @@ The optional [distant-upload case](#replaying-completed-turns-without-sending-fu
 
 Use `python3 -B tests/network/suite.py --case eight-upload` to test eight guests on a separate server with 512 kbit/s uploads. The initial transfers can exceed this budget. The [group recovery test](#when-other-players-also-ask-for-help) requires no queue drops on any of the nine machines from the start of the outage through shutdown. Add `--sweep-keys` for eight windows with SDL input.
 
+Run `python3 -B tests/network/suite.py --case startup-upload` to lose the last fragment of a large control and several later packets on each host link. Two guests each have 96 kbit/s of upload, as does their server. After 180 warmup steps, the test interrupts the direct connection between the players for four seconds. The recovery budget allows 5 queue drops per machine from that interruption onward. A startup loss alone can keep optional copies active long enough to compete with the server's replies.
+
 The limits on total drops cover startup as well as play. In a windowed four-guest test at 448 kbit/s the initial server burst filled 99 ms of the 100 ms queue. At 512 kbit/s there is more room for normal startup traffic. These settings still caught unpaced recovery in the earlier build, with 551 queue drops on two guests and 104 on four, summed across all machines in one run each.
 
 ### Run two clients and a separate server
@@ -950,6 +952,13 @@ Each process gets one outgoing queue shared by all its UDP connections. It start
 Inspect the upload table in `report.html` or the per-sender `uploads` in `summary.json`. Wait time excludes the current packet's own transmission time. Queue drops are included in the overall drop count. This approximates a busy connection with fixed available capacity. It does not model Wi-Fi contention, changing cross traffic, link-layer retries or TCP bandwidth.
 
 A large match can fill the queue at startup, before any direct connection fails. Use `--max-recovery-drops 0` with either `--profile peer-outage` or `--profile two-outages` and `--uplink` to check the queue from the first interrupted control through shutdown. The same cutoff applies to every sender. `recovery_drops` in the summary and **Drops since outage** in the HTML report leave the initial burst out. `--max-queue-drops` still limits the whole run. Both limits count only drops in the simulated upload queue. The intentional loss beyond the sender is separate.
+
+For custom runs use `--startup-loss early` or `--startup-loss late`. Each host connection has its own sequence numbers. Let N be the first number after its first fragmented control. Both patterns lose N−1 and N. The early pattern also loses N+3 and N+4. The late pattern loses N+5, N+6 and N+8. Each deliberate loss applies once. Repairs still face the configured upload limit and normal link conditions. The test fails if the relay does not observe all target numbers. An upload queue can already have discarded a target packet, so avoid adding queue drops and pattern sizes together.
+
+```sh
+python3 -B tests/network/netbench.py --server --scenario track --profile peer-outage \
+  --startup-loss late --uplink 96 100 --warmup 180 --frames 720 --seed 23
+```
 
 ### Compare changes
 

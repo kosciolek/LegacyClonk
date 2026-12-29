@@ -31,6 +31,8 @@ CASES = {
     "unequal-outage": ("--server --players 4 --profile peer-outage --route Host Client 210 14 0 "
                        "--route Host Client2 180 13 0 --route Client Client2 25 3 0", 330, 365),
     "server-upload": ("--server --profile peer-outage --uplink 128 100 --max-queue-drops 0", 180, 210),
+    "startup-upload": ("--server --profile peer-outage --uplink 96 100 --startup-loss early "
+                       "--max-recovery-drops 5", 225, 250),
     "group-upload": ("--server --players 4 --profile peer-outage --uplink 512 100 --max-queue-drops 0", 180, 210),
     "eight-upload": ("--server --players 8 --profile peer-outage --uplink 512 100 --max-recovery-drops 0", 210, 250),
     "distant-upload": ("--server --profile peer-outage --route Host Client 150 15 0 --route Host Client2 150 15 0 "
@@ -64,7 +66,7 @@ def arguments(name, seed, sweep_keys, host_launcher=None):
     elif name == "distant-server":
         # Give both players time to verify the server's early turns.
         warmup = 180
-    elif name in ("distant-upload", "eight-upload", "two-outages", "unequal-outage"):
+    elif name in ("distant-upload", "eight-upload", "two-outages", "unequal-outage", "startup-upload"):
         # Let the initial burst drain before testing the outage.
         frames, warmup = 720, 180
     args = ["--scenario", "track", "--frames", str(frames), "--warmup", str(warmup), "--seed", str(seed),

@@ -34,6 +34,8 @@ HOST_FAULTS = ("recovery", "stale", "burst", "step")
 # out of queued turns. Count controls separately on each connection.
 OUTAGES = {"peer-outage": {(1, 2): 0}, "two-outages": {(1, 2): 0, (3, 4): 3}}
 TIMED_FAULTS = (*HOST_FAULTS, *OUTAGES)
+# Offsets from the first datagram after the first fragmented host control.
+STARTUP_LOSS = {"early": (-1, 0, 3, 4), "late": (-1, 0, 5, 6, 8)}
 DEPARTURE_PROFILES = ("leave", "leave-input")
 GUEST_DRAIN_FRAMES = 32
 # A busy guest can have up to C4ControlTiming::MaxPreSend (15) steps
@@ -185,8 +187,11 @@ class UploadQueue:
 
 
 class Link:
-    def __init__(self, profile, seed, trigger=55, direct_after=0, uploads=None, burst_ms=6, route=None):
+    def __init__(self, profile, seed, trigger=55, direct_after=0, uploads=None, burst_ms=6, route=None,
+                 startup_loss=None):
         self.profile = profile
+        self.startup_pending = set(STARTUP_LOSS[startup_loss]) if startup_loss else None
+        self.after_startup = None
         self.uploads = uploads
         self.trigger = trigger
         if profile == "leave-input":
@@ -255,6 +260,18 @@ class Link:
                         self.burst_end = now + 4
                     if self.profile == "burst" and self.controls >= self.trigger and (self.controls - self.trigger) % 32 == 0:
                         self.burst_end = now + self.burst_ms / 1000
+            if self.startup_pending and from_host and not repeat:
+                # First lose the last fragment and its immediate successor.
+                # Later losses can affect a new turn or a ping. Do not lose
+                # their repairs to the same rule.
+                if self.after_startup is None and control and data[0] == 4:
+                    size = struct.unpack_from("=I", data, 9)[0]
+                    payload_size = len(data) - 13
+                    if size > payload_size:
+                        self.after_startup = nr + math.ceil(size / payload_size)
+                if self.after_startup is not None and nr - self.after_startup in self.startup_pending:
+                    self.startup_pending.remove(nr - self.after_startup)
+                    drop_control = True
             self.seen.add((from_host, nr))
             # C4GameControlPacket starts with a one-byte guest ID in this
             # harness, then the tick. Drop every copy on just this route.
@@ -294,6 +311,8 @@ class Link:
         return delay + self.rng.uniform(-self.jitter, self.jitter)
 
     def validate(self, measured_controls=None, require_direct=False):
+        if self.startup_pending:
+            raise ValueError("the fragmented startup control and following datagrams were not observed")
         if (self.direct_after or require_direct) and len(self.direct_senders) != 2:
             raise ValueError("expected direct controls in both directions, try more frames")
         if self.profile in TIMED_FAULTS and measured_controls is not None:
@@ -871,7 +890,8 @@ def run(args, out):
                           trigger + offsets.get((a, b), 0),
                           direct_after=args.tcp_fallback or (args.direct_after if a else 0),
                           uploads=(uploads[a], uploads[b]) if uploads else None, burst_ms=args.burst_ms,
-                          route=args.route_links.get(f"{roles[a]}-{roles[b]}"))
+                          route=args.route_links.get(f"{roles[a]}-{roles[b]}"),
+                          startup_loss=args.startup_loss if a == 0 else None)
              for i, (a, b) in enumerate(itertools.combinations(range(len(roles)), 2))}
     received, stale_requests, blocked = play(args, out, roles, links)
     if args.profile == "stale" and not stale_requests:
@@ -926,7 +946,7 @@ def run(args, out):
     # not lose its direct connection to either guest.
     outage = min((links[key].outage_start for key in offsets), default=None)
     result = dict(profile=args.profile, link=args.link, seed=args.seed, rate=rate, mode=mode, frame_ms=frame_ms,
-                  route_links=args.route_links, uplink=args.uplink,
+                  route_links=args.route_links, uplink=args.uplink, startup_loss=args.startup_loss,
                   uploads={role: q.stats(outage) for role, q in zip(roles, uploads)},
                   frames=args.frames, warmup=args.warmup, render=args.render, keyboard=args.keyboard,
                   sweep_keys=args.sweep_keys, server=args.server, timing_log=args.timing_log,
@@ -972,6 +992,8 @@ def main():
     parser.add_argument("--uplink", type=int, nargs=2, metavar=("KBPS", "QUEUE_MS"),
                         help="limit each machine's total UDP upload during play and drop excess traffic")
     parser.add_argument("--players", type=int, choices=range(2, len(PLAYER_COLORS) + 1), default=2)
+    parser.add_argument("--startup-loss", choices=STARTUP_LOSS,
+                        help="drop the last fragment and selected later host datagrams on each guest link")
     parser.add_argument("--server", action="store_true", help="add a headless host with no local player")
     routing = parser.add_mutually_exclusive_group()
     routing.add_argument("--via-host", action="store_true", help="block direct connections between clients")

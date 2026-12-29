@@ -75,6 +75,7 @@ el("info").textContent = [run.scenario, mode, run.via_host ? "Via host" : "", si
         peers + " " + rtt + " ms RTT, ±" + jitter + " ms, " + loss + "% loss"),
     run.uplink ? run.uplink[0] + " kbit/s upload per machine, " + run.uplink[1] + " ms queue" : "",
     run.profile === "burst" ? (run.burst_ms ?? 6) + " ms outage every 32 controls" : "",
+    run.startup_loss ? "Startup losses on each host link (" + run.startup_loss + ")" : "",
     run.direct_after ? "Direct connections blocked for " + run.direct_after + " s" : "",
     run.profile === "peer-outage" ? "Client and Client2 lose their direct route for 4 s" : "",
     run.profile === "two-outages" ? "Guests 1–2 and 3–4 lose their direct routes for 4 s, three turns apart" : "",
